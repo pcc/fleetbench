@@ -1,0 +1,1482 @@
+diff --git a/absl/base/internal/unscaledcycleclock.h b/absl/base/internal/unscaledcycleclock.h
+index bfd98873..54a10434 100644
+--- a/absl/base/internal/unscaledcycleclock.h
++++ b/absl/base/internal/unscaledcycleclock.h
+@@ -80,9 +80,13 @@ class UnscaledCycleClock {
+ #if defined(__x86_64__)
+ 
+ inline int64_t UnscaledCycleClock::Now() {
++#ifdef __FILC__
++  return static_cast<int64_t>(__rdtsc());
++#else
+   uint64_t low, high;
+   __asm__ volatile("rdtsc" : "=a"(low), "=d"(high));
+   return static_cast<int64_t>((high << 32) | low);
++#endif
+ }
+ 
+ #elif defined(__aarch64__)
+diff --git a/absl/base/prefetch.h b/absl/base/prefetch.h
+index 482cde3a..d8356169 100644
+--- a/absl/base/prefetch.h
++++ b/absl/base/prefetch.h
+@@ -158,7 +158,7 @@ ABSL_ATTRIBUTE_ALWAYS_INLINE inline void PrefetchToLocalCacheForWrite(
+   // unless -march=broadwell or newer; this is not generally the default, so we
+   // manually emit prefetchw. PREFETCHW is recognized as a no-op on older Intel
+   // processors and has been present on AMD processors since the K6-2.
+-#if defined(__x86_64__) && !defined(__PRFCHW__)
++#if defined(__x86_64__) && !defined(__PRFCHW__) && !defined(__FILC__)
+   asm("prefetchw %0" : : "m"(*reinterpret_cast<const char*>(addr)));
+ #else
+   __builtin_prefetch(addr, 1, 3);
+diff --git a/absl/crc/internal/cpu_detect.cc b/absl/crc/internal/cpu_detect.cc
+index c59f773e..6d884628 100644
+--- a/absl/crc/internal/cpu_detect.cc
++++ b/absl/crc/internal/cpu_detect.cc
+@@ -38,7 +38,9 @@
+ #endif
+ 
+ #if defined(__x86_64__) || defined(_M_X64)
+-#if ABSL_HAVE_BUILTIN(__cpuid)
++#ifdef __FILC__
++#include <cpuid.h>
++#elif ABSL_HAVE_BUILTIN(__cpuid)
+ // MSVC-equivalent __cpuid intrinsic declaration for clang-like compilers
+ // for non-Windows build environments.
+ extern void __cpuid(int[4], int);
+@@ -71,7 +73,11 @@ enum class Vendor {
+ Vendor GetVendor() {
+   // Get the vendor string (issue CPUID with eax = 0).
+   int cpu_info[4];
++#ifdef __FILC__
++  __cpuid(0, cpu_info[0], cpu_info[1], cpu_info[2], cpu_info[3]);
++#else
+   __cpuid(cpu_info, 0);
++#endif
+ 
+   std::string vendor;
+   vendor.append(reinterpret_cast<char*>(&cpu_info[1]), 4);
+@@ -94,7 +100,11 @@ CpuType GetIntelCpuType() {
+   // https://www.intel.com/content/www/us/en/architecture-and-technology/64-ia-32-architectures-software-developer-vol-2a-manual.html
+   // https://learn.microsoft.com/en-us/cpp/intrinsics/cpuid-cpuidex
+   int cpu_info[4];
++#ifdef __FILC__
++  __cpuid(1, cpu_info[0], cpu_info[1], cpu_info[2], cpu_info[3]);
++#else
+   __cpuid(cpu_info, 1);
++#endif
+ 
+   // Response in eax bits as follows:
+   // 0-3 (stepping id)
+@@ -163,7 +173,11 @@ CpuType GetAmdCpuType() {
+   // Volume 2A: Instruction Set Reference, A-M CPUID).
+   // https://learn.microsoft.com/en-us/cpp/intrinsics/cpuid-cpuidex
+   int cpu_info[4];
++#ifdef __FILC__
++  __cpuid(1, cpu_info[0], cpu_info[1], cpu_info[2], cpu_info[3]);
++#else
+   __cpuid(cpu_info, 1);
++#endif
+ 
+   // Response in eax bits as follows:
+   // 0-3 (stepping id)
+diff --git a/absl/debugging/internal/stacktrace_x86-inl.inc b/absl/debugging/internal/stacktrace_x86-inl.inc
+index 96b128e0..dee48fda 100644
+--- a/absl/debugging/internal/stacktrace_x86-inl.inc
++++ b/absl/debugging/internal/stacktrace_x86-inl.inc
+@@ -333,6 +333,10 @@ ABSL_ATTRIBUTE_NOINLINE
+ static int UnwindImpl(void **result, uintptr_t *frames, int *sizes,
+                       int max_depth, int skip_count, const void *ucp,
+                       int *min_dropped_frames) {
++#ifdef __FILC__
++  return 0;
++#endif
++
+   int n = 0;
+   void **fp = reinterpret_cast<void **>(__builtin_frame_address(0));
+ 
+diff --git a/absl/flags/internal/flag.cc b/absl/flags/internal/flag.cc
+index 37f6ef1e..13125b48 100644
+--- a/absl/flags/internal/flag.cc
++++ b/absl/flags/internal/flag.cc
+@@ -193,7 +193,11 @@ void MaskedPointer::Set(FlagOpFn op, const void* src, bool is_candidate) {
+ void MaskedPointer::MarkAsRead() { ApplyMask(kHasBeenRead); }
+ 
+ void MaskedPointer::ApplyMask(mask_t mask) {
++#ifdef __FILC__
++  ptr_ = zorptr(ptr_, mask);
++#else
+   ptr_ = reinterpret_cast<ptr_t>(reinterpret_cast<mask_t>(ptr_) | mask);
++#endif
+ }
+ bool MaskedPointer::CheckMask(mask_t mask) const {
+   return (reinterpret_cast<mask_t>(ptr_) & mask) != 0;
+diff --git a/absl/flags/internal/flag.h b/absl/flags/internal/flag.h
+index b61a2473..614bda49 100644
+--- a/absl/flags/internal/flag.h
++++ b/absl/flags/internal/flag.h
+@@ -19,6 +19,10 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#endif
++
+ #include <atomic>
+ #include <cstring>
+ #include <memory>
+@@ -381,8 +385,12 @@ class MaskedPointer {
+   MaskedPointer& operator=(const MaskedPointer& rhs) = default;
+ 
+   void* Ptr() const {
++#ifdef __FILC__
++    return zandptr(ptr_, kPtrValueMask);
++#else
+     return reinterpret_cast<void*>(reinterpret_cast<mask_t>(ptr_) &
+                                    kPtrValueMask);
++#endif
+   }
+   bool AllowsUnprotectedRead() const {
+     return (reinterpret_cast<mask_t>(ptr_) & kAllowsUnprotectedRead) ==
+diff --git a/absl/random/internal/randen_detect.cc b/absl/random/internal/randen_detect.cc
+index 63e83790..84fa3c20 100644
+--- a/absl/random/internal/randen_detect.cc
++++ b/absl/random/internal/randen_detect.cc
+@@ -54,7 +54,9 @@
+ #endif
+ 
+ #if defined(ABSL_INTERNAL_USE_X86_CPUID)
+-#if defined(_WIN32) || defined(_WIN64)
++#ifdef __FILC__
++#include <cpuid.h>
++#elif defined(_WIN32) || defined(_WIN64)
+ #include <intrin.h>  // NOLINT(build/include_order)
+ #elif ABSL_HAVE_BUILTIN(__cpuid)
+ // MSVC-equivalent __cpuid intrinsic declaration for clang-like compilers
+@@ -162,7 +164,11 @@ bool CPUSupportsRandenHwAes() {
+ #if defined(ABSL_INTERNAL_USE_X86_CPUID)
+   // 1. For x86: Use CPUID to detect the required AES instruction set.
+   int regs[4];
++#ifdef __FILC__
++  __cpuid(1, regs[0], regs[1], regs[2], regs[3]);
++#else
+   __cpuid(reinterpret_cast<int*>(regs), 1);
++#endif
+   return regs[2] & (1 << 25);  // AES
+ 
+ #elif defined(ABSL_INTERNAL_USE_GETAUXVAL)
+diff --git a/absl/status/internal/status_internal.h b/absl/status/internal/status_internal.h
+index 45b90f36..a9b837ad 100644
+--- a/absl/status/internal/status_internal.h
++++ b/absl/status/internal/status_internal.h
+@@ -85,7 +85,7 @@ class StatusRep {
+   void SetPayload(absl::string_view type_url, absl::Cord payload);
+   struct EraseResult {
+     bool erased;
+-    uintptr_t new_rep;
++    void* new_rep;
+   };
+   EraseResult ErasePayload(absl::string_view type_url);
+   void ForEachPayload(
+diff --git a/absl/status/status.cc b/absl/status/status.cc
+index 963dab67..f58c1544 100644
+--- a/absl/status/status.cc
++++ b/absl/status/status.cc
+@@ -109,7 +109,7 @@ Status::Status(absl::StatusCode code, absl::string_view msg)
+ }
+ 
+ status_internal::StatusRep* absl_nonnull Status::PrepareToModify(
+-    uintptr_t rep) {
++    void* rep) {
+   if (IsInlined(rep)) {
+     return new status_internal::StatusRep(InlinedRepToCode(rep),
+                                           absl::string_view(), nullptr);
+@@ -117,7 +117,7 @@ status_internal::StatusRep* absl_nonnull Status::PrepareToModify(
+   return RepToPointer(rep)->CloneAndUnref();
+ }
+ 
+-std::string Status::ToStringSlow(uintptr_t rep, StatusToStringMode mode) {
++std::string Status::ToStringSlow(void* rep, StatusToStringMode mode) {
+   if (IsInlined(rep)) {
+     return absl::StrCat(absl::StatusCodeToString(InlinedRepToCode(rep)), ": ");
+   }
+diff --git a/absl/status/status.h b/absl/status/status.h
+index 45168225..b3590f7c 100644
+--- a/absl/status/status.h
++++ b/absl/status/status.h
+@@ -616,15 +616,15 @@ class ABSL_ATTRIBUTE_TRIVIAL_ABI Status final {
+   explicit Status(absl::StatusCode code);
+ 
+   // Underlying constructor for status from a rep_.
+-  explicit Status(uintptr_t rep) : rep_(rep) {}
++  explicit Status(void* rep) : rep_(rep) {}
+ 
+-  static void Ref(uintptr_t rep);
+-  static void Unref(uintptr_t rep);
++  static void Ref(void* rep);
++  static void Unref(void* rep);
+ 
+   // REQUIRES: !ok()
+   // Ensures rep is not inlined or shared with any other Status.
+   static status_internal::StatusRep* absl_nonnull PrepareToModify(
+-      uintptr_t rep);
++      void* rep);
+ 
+   // MSVC 14.0 limitation requires the const.
+   static constexpr const char kMovedFromString[] =
+@@ -635,25 +635,25 @@ class ABSL_ATTRIBUTE_TRIVIAL_ABI Status final {
+ 
+   // Returns whether rep contains an inlined representation.
+   // See rep_ for details.
+-  static constexpr bool IsInlined(uintptr_t rep);
++  static bool IsInlined(void* rep);
+ 
+   // Indicates whether this Status was the rhs of a move operation. See rep_
+   // for details.
+-  static constexpr bool IsMovedFrom(uintptr_t rep);
+-  static constexpr uintptr_t MovedFromRep();
++  static bool IsMovedFrom(void* rep);
++  static void* MovedFromRep();
+ 
+   // Convert between error::Code and the inlined uintptr_t representation used
+   // by rep_. See rep_ for details.
+-  static constexpr uintptr_t CodeToInlinedRep(absl::StatusCode code);
+-  static constexpr absl::StatusCode InlinedRepToCode(uintptr_t rep);
++  static void* CodeToInlinedRep(absl::StatusCode code);
++  static absl::StatusCode InlinedRepToCode(void* rep);
+ 
+   // Converts between StatusRep* and the external uintptr_t representation used
+   // by rep_. See rep_ for details.
+-  static uintptr_t PointerToRep(status_internal::StatusRep* absl_nonnull r);
++  static void* PointerToRep(status_internal::StatusRep* absl_nonnull r);
+   static const status_internal::StatusRep* absl_nonnull RepToPointer(
+-      uintptr_t r);
++      void* r);
+ 
+-  static std::string ToStringSlow(uintptr_t rep, StatusToStringMode mode);
++  static std::string ToStringSlow(void* rep, StatusToStringMode mode);
+ 
+   // Status supports two different representations.
+   //  - When the low bit is set it is an inlined representation.
+@@ -663,7 +663,7 @@ class ABSL_ATTRIBUTE_TRIVIAL_ABI Status final {
+   //  - When the low bit is off it is an external representation.
+   //    In this case all the data comes from a heap allocated Rep object.
+   //    rep_ is a status_internal::StatusRep* pointer to that structure.
+-  uintptr_t rep_;
++  void* rep_;
+ 
+   friend class status_internal::StatusRep;
+ };
+@@ -776,7 +776,7 @@ inline Status::Status(absl::StatusCode code) : Status(CodeToInlinedRep(code)) {}
+ inline Status::Status(const Status& x) : Status(x.rep_) { Ref(rep_); }
+ 
+ inline Status& Status::operator=(const Status& x) {
+-  uintptr_t old_rep = rep_;
++  void* old_rep = rep_;
+   if (x.rep_ != old_rep) {
+     Ref(x.rep_);
+     rep_ = x.rep_;
+@@ -790,7 +790,7 @@ inline Status::Status(Status&& x) noexcept : Status(x.rep_) {
+ }
+ 
+ inline Status& Status::operator=(Status&& x) noexcept {
+-  uintptr_t old_rep = rep_;
++  void* old_rep = rep_;
+   if (x.rep_ != old_rep) {
+     rep_ = x.rep_;
+     x.rep_ = MovedFromRep();
+@@ -885,39 +885,41 @@ inline void Status::ForEachPayload(
+   RepToPointer(rep_)->ForEachPayload(visitor);
+ }
+ 
+-constexpr bool Status::IsInlined(uintptr_t rep) { return (rep & 1) != 0; }
++inline bool Status::IsInlined(void* rep) { return ((uintptr_t)rep & 1) != 0; }
+ 
+-constexpr bool Status::IsMovedFrom(uintptr_t rep) { return (rep & 2) != 0; }
++inline bool Status::IsMovedFrom(void* rep) { return ((uintptr_t)rep & 2) != 0; }
+ 
+-constexpr uintptr_t Status::CodeToInlinedRep(absl::StatusCode code) {
+-  return (static_cast<uintptr_t>(code) << 2) + 1;
++inline void* Status::CodeToInlinedRep(absl::StatusCode code) {
++  return reinterpret_cast<void*>((static_cast<uintptr_t>(code) << 2) + 1);
+ }
+ 
+-constexpr absl::StatusCode Status::InlinedRepToCode(uintptr_t rep) {
++inline absl::StatusCode Status::InlinedRepToCode(void* rep) {
+   ABSL_ASSERT(IsInlined(rep));
+-  return static_cast<absl::StatusCode>(rep >> 2);
++  return static_cast<absl::StatusCode>(reinterpret_cast<uintptr_t>(rep) >> 2);
+ }
+ 
+-constexpr uintptr_t Status::MovedFromRep() {
+-  return CodeToInlinedRep(absl::StatusCode::kInternal) | 2;
++inline void* Status::MovedFromRep() {
++  return reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(CodeToInlinedRep(
++                                     absl::StatusCode::kInternal)) |
++                                 2);
+ }
+ 
+ inline const status_internal::StatusRep* absl_nonnull Status::RepToPointer(
+-    uintptr_t rep) {
++    void* rep) {
+   assert(!IsInlined(rep));
+   return reinterpret_cast<const status_internal::StatusRep*>(rep);
+ }
+ 
+-inline uintptr_t Status::PointerToRep(
++inline void* Status::PointerToRep(
+     status_internal::StatusRep* absl_nonnull rep) {
+-  return reinterpret_cast<uintptr_t>(rep);
++  return reinterpret_cast<void*>(rep);
+ }
+ 
+-inline void Status::Ref(uintptr_t rep) {
++inline void Status::Ref(void* rep) {
+   if (!IsInlined(rep)) RepToPointer(rep)->Ref();
+ }
+ 
+-inline void Status::Unref(uintptr_t rep) {
++inline void Status::Unref(void* rep) {
+   if (!IsInlined(rep)) RepToPointer(rep)->Unref();
+ }
+ 
+diff --git a/absl/strings/internal/cord_internal.h b/absl/strings/internal/cord_internal.h
+index cf1f703b..fbb5f483 100644
+--- a/absl/strings/internal/cord_internal.h
++++ b/absl/strings/internal/cord_internal.h
+@@ -22,6 +22,10 @@
+ #include <cstring>
+ #include <string>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#endif
++
+ #include "absl/base/attributes.h"
+ #include "absl/base/config.h"
+ #include "absl/base/internal/endian.h"
+@@ -459,7 +463,15 @@ constexpr char GetOrNull(absl::string_view data, size_t pos) {
+ // guarantees that the least significant byte of cordz_info matches the first
+ // byte of the inline data representation in `data`, which holds the inlined
+ // size or the 'is_tree' bit.
+-using cordz_info_t = int64_t;
++#ifdef __FILC__
++#if defined(ABSL_IS_BIG_ENDIAN)
++#error "Big-endian Fil-C is unsupported"
++#else
++using cordz_info_t = void *;
++#endif
++#else
++using cordz_info_t = uintptr_t;
++#endif
+ 
+ // Assert that the `cordz_info` pointer value perfectly overlaps the last half
+ // of `data` and can hold a pointer value.
+@@ -469,7 +481,7 @@ static_assert(sizeof(cordz_info_t) >= sizeof(intptr_t), "");
+ // LittleEndianByte() creates a little endian representation of 'value', i.e.:
+ // a little endian value where the first byte in the host's representation
+ // holds 'value`, with all other bytes being 0.
+-static constexpr cordz_info_t LittleEndianByte(unsigned char value) {
++static constexpr uintptr_t LittleEndianByte(unsigned char value) {
+ #if defined(ABSL_IS_BIG_ENDIAN)
+   return static_cast<cordz_info_t>(value) << ((sizeof(cordz_info_t) - 1) * 8);
+ #else
+@@ -486,7 +498,7 @@ class InlineData {
+   // This is the 'null' / initial value of 'cordz_info'. The null value
+   // is specifically big endian 1 as with 64-bit pointers, the last
+   // byte of cordz_info overlaps with the last byte holding the tag.
+-  static constexpr cordz_info_t kNullCordzInfo = LittleEndianByte(1);
++  static constexpr uintptr_t kNullCordzInfo = LittleEndianByte(1);
+ 
+   // kTagOffset contains the offset of the control byte / tag. This constant is
+   // intended mostly for debugging purposes: do not remove this constant as it
+@@ -556,7 +568,7 @@ class InlineData {
+   // Requires the current instance to hold a tree value.
+   bool is_profiled() const {
+     assert(is_tree());
+-    return rep_.cordz_info() != kNullCordzInfo;
++    return reinterpret_cast<uintptr_t>(rep_.cordz_info()) != kNullCordzInfo;
+   }
+ 
+   // Returns true if either of the provided instances hold a cordz_info value.
+@@ -565,8 +577,9 @@ class InlineData {
+   static bool is_either_profiled(const InlineData& data1,
+                                  const InlineData& data2) {
+     assert(data1.is_tree() && data2.is_tree());
+-    return (data1.rep_.cordz_info() | data2.rep_.cordz_info()) !=
+-           kNullCordzInfo;
++    return (reinterpret_cast<uintptr_t>(data1.rep_.cordz_info()) |
++            reinterpret_cast<uintptr_t>(data2.rep_.cordz_info())) !=
++           reinterpret_cast<uintptr_t>(kNullCordzInfo);
+   }
+ 
+   // Returns the cordz_info sampling instance for this instance, or nullptr
+@@ -574,10 +587,14 @@ class InlineData {
+   // Requires the current instance to hold a tree value.
+   CordzInfo* cordz_info() const {
+     assert(is_tree());
++#ifdef __FILC__
++    return static_cast<CordzInfo *>(zandptr(rep_.cordz_info(), ~1ULL));
++#else
+     intptr_t info = static_cast<intptr_t>(absl::little_endian::ToHost64(
+         static_cast<uint64_t>(rep_.cordz_info())));
+     assert(info & 1);
+     return reinterpret_cast<CordzInfo*>(info - 1);
++#endif
+   }
+ 
+   // Sets the current cordz_info sampling instance for this instance, or nullptr
+@@ -585,15 +602,19 @@ class InlineData {
+   // Requires the current instance to hold a tree value.
+   void set_cordz_info(CordzInfo* cordz_info) {
+     assert(is_tree());
++#ifdef __FILC__
++    rep_.set_cordz_info(zorptr(static_cast<void *>(cordz_info), 1));
++#else
+     uintptr_t info = reinterpret_cast<uintptr_t>(cordz_info) | 1;
+     rep_.set_cordz_info(
+         static_cast<cordz_info_t>(absl::little_endian::FromHost64(info)));
++#endif
+   }
+ 
+   // Resets the current cordz_info to null / empty.
+   void clear_cordz_info() {
+     assert(is_tree());
+-    rep_.set_cordz_info(kNullCordzInfo);
++    rep_.set_cordz_info(reinterpret_cast<cordz_info_t>(kNullCordzInfo));
+   }
+ 
+   // Returns a read only pointer to the character data inside this instance.
+@@ -697,7 +718,7 @@ class InlineData {
+     struct AsTree {
+       explicit constexpr AsTree(absl::cord_internal::CordRep* tree)
+           : rep(tree) {}
+-      cordz_info_t cordz_info = kNullCordzInfo;
++      uintptr_t cordz_info = kNullCordzInfo;
+       absl::cord_internal::CordRep* rep;
+     };
+ 
+@@ -767,8 +788,12 @@ class InlineData {
+     CordRep* tree() const { return self()->as_tree.rep; }
+     void set_tree(CordRep* rhs) { self()->as_tree.rep = rhs; }
+ 
+-    cordz_info_t cordz_info() const { return self()->as_tree.cordz_info; }
+-    void set_cordz_info(cordz_info_t rhs) { self()->as_tree.cordz_info = rhs; }
++    cordz_info_t cordz_info() const {
++      return reinterpret_cast<const cordz_info_t&>(self()->as_tree.cordz_info);
++    }
++    void set_cordz_info(cordz_info_t rhs) {
++      reinterpret_cast<cordz_info_t&>(self()->as_tree.cordz_info) = rhs;
++    }
+ 
+     void make_tree(CordRep* tree) {
+       self()->as_tree.rep = tree;
+diff --git a/absl/synchronization/mutex.cc b/absl/synchronization/mutex.cc
+index 5091b8fd..f2afa95a 100644
+--- a/absl/synchronization/mutex.cc
++++ b/absl/synchronization/mutex.cc
+@@ -13,6 +13,7 @@
+ // limitations under the License.
+ 
+ #include "absl/synchronization/mutex.h"
++#include <type_traits>
+ 
+ #ifdef _WIN32
+ #include <windows.h>
+@@ -33,6 +34,33 @@
+ #include <string.h>
+ #include <time.h>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#else
++static inline __attribute__((__always_inline__)) void* zmkptr(void* object, unsigned long address)
++{
++    char* ptr = (char*)object;
++    ptr -= (unsigned long)object;
++    ptr += address;
++    return ptr;
++}
++
++static inline __attribute__((__always_inline__)) void* zorptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr | bits);
++}
++
++static inline __attribute__((__always_inline__)) void* zandptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr & bits);
++}
++
++static inline __attribute__((__always_inline__)) void* zxorptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr ^ bits);
++}
++#endif
++
+ #include <algorithm>
+ #include <atomic>
+ #include <cstddef>
+@@ -205,17 +233,17 @@ int MutexDelay(int32_t c, int mode) {
+ // before making any change.
+ // Returns true if bits were previously unset and set by the call.
+ // This is used to set flags in mutex and condition variable words.
+-static bool AtomicSetBits(std::atomic<intptr_t>* pv, intptr_t bits,
++static bool AtomicSetBits(std::atomic<void*>* pv, intptr_t bits,
+                           intptr_t wait_until_clear) {
+   for (;;) {
+-    intptr_t v = pv->load(std::memory_order_relaxed);
+-    if ((v & bits) == bits) {
++    void* v = pv->load(std::memory_order_relaxed);
++    if ((reinterpret_cast<intptr_t>(v) & bits) == bits) {
+       return false;
+     }
+-    if ((v & wait_until_clear) != 0) {
++    if ((reinterpret_cast<intptr_t>(v) & wait_until_clear) != 0) {
+       continue;
+     }
+-    if (pv->compare_exchange_weak(v, v | bits, std::memory_order_release,
++    if (pv->compare_exchange_weak(v, zorptr(v, bits), std::memory_order_release,
+                                   std::memory_order_relaxed)) {
+       return true;
+     }
+@@ -326,9 +354,8 @@ static struct SynchEvent {  // this is a trivial hash table for the events
+ // the string name is copied into it.
+ // When used with a mutex, the caller should also ensure that kMuEvent
+ // is set in the mutex word, and similarly for condition variables and kCVEvent.
+-static SynchEvent* EnsureSynchEvent(std::atomic<intptr_t>* addr,
+-                                    const char* name, intptr_t bits,
+-                                    intptr_t lockbit) {
++static SynchEvent* EnsureSynchEvent(std::atomic<void*>* addr, const char* name,
++                                    intptr_t bits, intptr_t lockbit) {
+   uint32_t h = reinterpret_cast<uintptr_t>(addr) % kNSynchEvent;
+   synch_event_mu.Lock();
+   // When a Mutex/CondVar is destroyed, we don't remove the associated
+@@ -495,7 +522,7 @@ struct SynchWaitParams {
+   SynchWaitParams(Mutex::MuHow how_arg, const Condition* cond_arg,
+                   KernelTimeout timeout_arg, Mutex* cvmu_arg,
+                   PerThreadSynch* thread_arg,
+-                  std::atomic<intptr_t>* cv_word_arg)
++                  std::atomic<void*>* cv_word_arg)
+       : how(how_arg),
+         cond(cond_arg),
+         timeout(timeout_arg),
+@@ -517,7 +544,7 @@ struct SynchWaitParams {
+ 
+   // If not null, thread should be enqueued on the CondVar whose state
+   // word is cv_word instead of queueing normally on the Mutex.
+-  std::atomic<intptr_t>* cv_word;
++  std::atomic<void*>* cv_word;
+ 
+   int64_t contention_start_cycles;  // Time (in cycles) when this thread started
+                                     // to contend for the mutex.
+@@ -809,8 +836,8 @@ static bool MuEquivalentWaiter(PerThreadSynch* x, PerThreadSynch* y) {
+ 
+ // Given the contents of a mutex word containing a PerThreadSynch pointer,
+ // return the pointer.
+-static inline PerThreadSynch* GetPerThreadSynch(intptr_t v) {
+-  return reinterpret_cast<PerThreadSynch*>(v & kMuHigh);
++static inline PerThreadSynch* GetPerThreadSynch(void* v) {
++  return reinterpret_cast<PerThreadSynch*>(zandptr(v, kMuHigh));
+ }
+ 
+ // The next several routines maintain the per-thread next and skip fields
+@@ -921,7 +948,7 @@ static void CondVarEnqueue(SynchWaitParams* waitp);
+ // condition variable queue instead of the mutex queue in implementing Wait().
+ // In this case, Enqueue() can return nullptr (if head==nullptr).
+ static PerThreadSynch* Enqueue(PerThreadSynch* head, SynchWaitParams* waitp,
+-                               intptr_t mu, int flags) {
++                               void* mu, int flags) {
+   // If we have been given a cv_word, call CondVarEnqueue() and return
+   // the previous head of the Mutex waiter queue.
+   if (waitp->cv_word != nullptr) {
+@@ -963,7 +990,8 @@ static PerThreadSynch* Enqueue(PerThreadSynch* head, SynchWaitParams* waitp,
+ #endif
+   if (head == nullptr) {         // s is the only waiter
+     s->next = s;                 // it's the only entry in the cycle
+-    s->readers = mu;             // reader count is from mu word
++    s->readers =
++        reinterpret_cast<intptr_t>(mu);  // reader count is from mu word
+     s->maybe_unlocking = false;  // no one is searching an empty list
+     head = s;                    // s is new head
+   } else {
+@@ -1120,10 +1148,11 @@ static PerThreadSynch* DequeueAllWakeable(PerThreadSynch* head,
+ // Does nothing if s is not on the waiter list.
+ void Mutex::TryRemove(PerThreadSynch* s) {
+   SchedulingGuard::ScopedDisable disable_rescheduling;
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
++  void* v = mu_.load(std::memory_order_relaxed);
+   // acquire spinlock & lock
+-  if ((v & (kMuWait | kMuSpin | kMuWriter | kMuReader)) == kMuWait &&
+-      mu_.compare_exchange_strong(v, v | kMuSpin | kMuWriter,
++  if ((reinterpret_cast<uintptr_t>(v) &
++       (kMuWait | kMuSpin | kMuWriter | kMuReader)) == kMuWait &&
++      mu_.compare_exchange_strong(v, zorptr(v, kMuSpin | kMuWriter),
+                                   std::memory_order_acquire,
+                                   std::memory_order_relaxed)) {
+     PerThreadSynch* h = GetPerThreadSynch(v);
+@@ -1155,12 +1184,12 @@ void Mutex::TryRemove(PerThreadSynch* s) {
+         s->state.store(PerThreadSynch::kAvailable, std::memory_order_release);
+       }
+     }
+-    intptr_t nv;
++    void* nv;
+     do {  // release spinlock and lock
+       v = mu_.load(std::memory_order_relaxed);
+-      nv = v & (kMuDesig | kMuEvent);
++      nv = zandptr(v, kMuDesig | kMuEvent);
+       if (h != nullptr) {
+-        nv |= kMuWait | reinterpret_cast<intptr_t>(h);
++        nv = zorptr(h, reinterpret_cast<uintptr_t>(nv) | kMuWait);
+         h->readers = 0;              // we hold writer lock
+         h->maybe_unlocking = false;  // finished unlocking
+       }
+@@ -1494,7 +1523,8 @@ void Mutex::AssertNotHeld() const {
+   // We have the data to allow this check only if in debug mode and deadlock
+   // detection is enabled.
+   if (kDebugMode &&
+-      (mu_.load(std::memory_order_relaxed) & (kMuWriter | kMuReader)) != 0 &&
++      (reinterpret_cast<uintptr_t>(mu_.load(std::memory_order_relaxed)) &
++       (kMuWriter | kMuReader)) != 0 &&
+       synch_deadlock_detection.load(std::memory_order_acquire) !=
+           OnDeadlockCycle::kIgnore) {
+     GraphId id = GetGraphId(const_cast<Mutex*>(this));
+@@ -1512,14 +1542,15 @@ void Mutex::AssertNotHeld() const {
+ 
+ // Attempt to acquire *mu, and return whether successful.  The implementation
+ // may spin for a short while if the lock cannot be acquired immediately.
+-static bool TryAcquireWithSpinning(std::atomic<intptr_t>* mu) {
++static bool TryAcquireWithSpinning(std::atomic<void*>* mu) {
+   int c = globals.spinloop_iterations.load(std::memory_order_relaxed);
+   do {  // do/while somewhat faster on AMD
+-    intptr_t v = mu->load(std::memory_order_relaxed);
+-    if ((v & (kMuReader | kMuEvent)) != 0) {
++    void* v = mu->load(std::memory_order_relaxed);
++    if ((reinterpret_cast<uintptr_t>(v) & (kMuReader | kMuEvent)) != 0) {
+       return false;                       // a reader or tracing -> give up
+-    } else if (((v & kMuWriter) == 0) &&  // no holder -> try to acquire
+-               mu->compare_exchange_strong(v, kMuWriter | v,
++    } else if (((reinterpret_cast<uintptr_t>(v) & kMuWriter) ==
++                0) &&  // no holder -> try to acquire
++               mu->compare_exchange_strong(v, zorptr(v, kMuWriter),
+                                            std::memory_order_acquire,
+                                            std::memory_order_relaxed)) {
+       return true;
+@@ -1531,11 +1562,12 @@ static bool TryAcquireWithSpinning(std::atomic<intptr_t>* mu) {
+ void Mutex::Lock() {
+   ABSL_TSAN_MUTEX_PRE_LOCK(this, 0);
+   GraphId id = DebugOnlyDeadlockCheck(this);
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
++  void* v = mu_.load(std::memory_order_relaxed);
+   // try fast acquire, then spin loop
+-  if (ABSL_PREDICT_FALSE((v & (kMuWriter | kMuReader | kMuEvent)) != 0) ||
++  if (ABSL_PREDICT_FALSE((reinterpret_cast<uintptr_t>(v) &
++                          (kMuWriter | kMuReader | kMuEvent)) != 0) ||
+       ABSL_PREDICT_FALSE(!mu_.compare_exchange_strong(
+-          v, kMuWriter | v, std::memory_order_acquire,
++          v, zorptr(v, kMuWriter), std::memory_order_acquire,
+           std::memory_order_relaxed))) {
+     // try spin acquire, then slow loop
+     if (ABSL_PREDICT_FALSE(!TryAcquireWithSpinning(&this->mu_))) {
+@@ -1549,18 +1581,19 @@ void Mutex::Lock() {
+ void Mutex::ReaderLock() {
+   ABSL_TSAN_MUTEX_PRE_LOCK(this, __tsan_mutex_read_lock);
+   GraphId id = DebugOnlyDeadlockCheck(this);
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
++  void* v = mu_.load(std::memory_order_relaxed);
+   for (;;) {
+     // If there are non-readers holding the lock, use the slow loop.
+-    if (ABSL_PREDICT_FALSE(v & (kMuWriter | kMuWait | kMuEvent)) != 0) {
++    if (ABSL_PREDICT_FALSE(reinterpret_cast<uintptr_t>(v) &
++                           (kMuWriter | kMuWait | kMuEvent)) != 0) {
+       this->LockSlow(kShared, nullptr, 0);
+       break;
+     }
+     // We can avoid the loop and only use the CAS when the lock is free or
+     // only held by readers.
+     if (ABSL_PREDICT_TRUE(mu_.compare_exchange_weak(
+-            v, (kMuReader | v) + kMuOne, std::memory_order_acquire,
+-            std::memory_order_relaxed))) {
++            v, reinterpret_cast<char*>(zorptr(v, kMuReader)) + kMuOne,
++            std::memory_order_acquire, std::memory_order_relaxed))) {
+       break;
+     }
+   }
+@@ -1588,7 +1621,10 @@ bool Mutex::AwaitCommon(const Condition& cond, KernelTimeout t) {
+     return true;
+   }
+   MuHow how =
+-      (mu_.load(std::memory_order_relaxed) & kMuWriter) ? kExclusive : kShared;
++      (reinterpret_cast<uintptr_t>(mu_.load(std::memory_order_relaxed)) &
++       kMuWriter)
++          ? kExclusive
++          : kShared;
+   ABSL_TSAN_MUTEX_PRE_UNLOCK(this, TsanFlags(how));
+   SynchWaitParams waitp(how, &cond, t, nullptr /*no cvmu*/,
+                         Synch_GetPerThreadAnnotated(this),
+@@ -1608,17 +1644,19 @@ bool Mutex::AwaitCommon(const Condition& cond, KernelTimeout t) {
+ 
+ bool Mutex::TryLock() {
+   ABSL_TSAN_MUTEX_PRE_LOCK(this, __tsan_mutex_try_lock);
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
++  void* v = mu_.load(std::memory_order_relaxed);
+   // Try fast acquire.
+-  if (ABSL_PREDICT_TRUE((v & (kMuWriter | kMuReader | kMuEvent)) == 0)) {
++  if (ABSL_PREDICT_TRUE((reinterpret_cast<uintptr_t>(v) &
++                         (kMuWriter | kMuReader | kMuEvent)) == 0)) {
+     if (ABSL_PREDICT_TRUE(mu_.compare_exchange_strong(
+-            v, kMuWriter | v, std::memory_order_acquire,
++            v, zorptr(v, kMuWriter), std::memory_order_acquire,
+             std::memory_order_relaxed))) {
+       DebugOnlyLockEnter(this);
+       ABSL_TSAN_MUTEX_POST_LOCK(this, __tsan_mutex_try_lock, 0);
+       return true;
+     }
+-  } else if (ABSL_PREDICT_FALSE((v & kMuEvent) != 0)) {
++  } else if (ABSL_PREDICT_FALSE((reinterpret_cast<uintptr_t>(v) & kMuEvent) !=
++                                0)) {
+     // We're recording events.
+     return TryLockSlow();
+   }
+@@ -1628,10 +1666,13 @@ bool Mutex::TryLock() {
+ }
+ 
+ ABSL_ATTRIBUTE_NOINLINE bool Mutex::TryLockSlow() {
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
+-  if ((v & kExclusive->slow_need_zero) == 0 &&  // try fast acquire
++  void* v = mu_.load(std::memory_order_relaxed);
++  if ((reinterpret_cast<uintptr_t>(v) & kExclusive->slow_need_zero) ==
++          0 &&  // try fast acquire
+       mu_.compare_exchange_strong(
+-          v, (kExclusive->fast_or | v) + kExclusive->fast_add,
++          v,
++          reinterpret_cast<char*>(zorptr(v, kExclusive->fast_or)) +
++              kExclusive->fast_add,
+           std::memory_order_acquire, std::memory_order_relaxed)) {
+     DebugOnlyLockEnter(this);
+     PostSynchEvent(this, SYNCH_EV_TRYLOCK_SUCCESS);
+@@ -1647,7 +1688,7 @@ ABSL_ATTRIBUTE_NOINLINE bool Mutex::TryLockSlow() {
+ bool Mutex::ReaderTryLock() {
+   ABSL_TSAN_MUTEX_PRE_LOCK(this,
+                            __tsan_mutex_read_lock | __tsan_mutex_try_lock);
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
++  void* v = mu_.load(std::memory_order_relaxed);
+   // Clang tends to unroll the loop when compiling with optimization.
+   // But in this case it just unnecessary increases code size.
+   // If CAS is failing due to contention, the jump cost is negligible.
+@@ -1658,19 +1699,22 @@ bool Mutex::ReaderTryLock() {
+   // changing (typically because the reader count changes) under the CAS.
+   // We limit the number of attempts to avoid having to think about livelock.
+   for (int loop_limit = 5; loop_limit != 0; loop_limit--) {
+-    if (ABSL_PREDICT_FALSE((v & (kMuWriter | kMuWait | kMuEvent)) != 0)) {
++    if (ABSL_PREDICT_FALSE((reinterpret_cast<uintptr_t>(v) &
++                            (kMuWriter | kMuWait | kMuEvent)) != 0)) {
+       break;
+     }
+     if (ABSL_PREDICT_TRUE(mu_.compare_exchange_strong(
+-            v, (kMuReader | v) + kMuOne, std::memory_order_acquire,
+-            std::memory_order_relaxed))) {
++            v,
++            reinterpret_cast<void*>(
++                reinterpret_cast<char*>(zorptr(v, kMuReader)) + kMuOne),
++            std::memory_order_acquire, std::memory_order_relaxed))) {
+       DebugOnlyLockEnter(this);
+       ABSL_TSAN_MUTEX_POST_LOCK(
+           this, __tsan_mutex_read_lock | __tsan_mutex_try_lock, 0);
+       return true;
+     }
+   }
+-  if (ABSL_PREDICT_TRUE((v & kMuEvent) == 0)) {
++  if (ABSL_PREDICT_TRUE((reinterpret_cast<uintptr_t>(v) & kMuEvent) == 0)) {
+     ABSL_TSAN_MUTEX_POST_LOCK(this,
+                               __tsan_mutex_read_lock | __tsan_mutex_try_lock |
+                                   __tsan_mutex_try_lock_failed,
+@@ -1682,15 +1726,15 @@ bool Mutex::ReaderTryLock() {
+ }
+ 
+ ABSL_ATTRIBUTE_NOINLINE bool Mutex::ReaderTryLockSlow() {
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
++  void* v = mu_.load(std::memory_order_relaxed);
+ #if defined(__clang__)
+ #pragma nounroll
+ #endif
+   for (int loop_limit = 5; loop_limit != 0; loop_limit--) {
+-    if ((v & kShared->slow_need_zero) == 0 &&
+-        mu_.compare_exchange_strong(v, (kMuReader | v) + kMuOne,
+-                                    std::memory_order_acquire,
+-                                    std::memory_order_relaxed)) {
++    if ((reinterpret_cast<uintptr_t>(v) & kShared->slow_need_zero) == 0 &&
++        mu_.compare_exchange_strong(
++            v, reinterpret_cast<char*>(zorptr(v, kMuReader)) + kMuOne,
++            std::memory_order_acquire, std::memory_order_relaxed)) {
+       DebugOnlyLockEnter(this);
+       PostSynchEvent(this, SYNCH_EV_READERTRYLOCK_SUCCESS);
+       ABSL_TSAN_MUTEX_POST_LOCK(
+@@ -1709,17 +1753,18 @@ ABSL_ATTRIBUTE_NOINLINE bool Mutex::ReaderTryLockSlow() {
+ void Mutex::Unlock() {
+   ABSL_TSAN_MUTEX_PRE_UNLOCK(this, 0);
+   DebugOnlyLockLeave(this);
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
++  void* v = mu_.load(std::memory_order_relaxed);
++  uintptr_t iv = reinterpret_cast<uintptr_t>(v);
+ 
+-  if (kDebugMode && ((v & (kMuWriter | kMuReader)) != kMuWriter)) {
++  if (kDebugMode && ((iv & (kMuWriter | kMuReader)) != kMuWriter)) {
+     ABSL_RAW_LOG(FATAL, "Mutex unlocked when destroyed or not locked: v=0x%x",
+-                 static_cast<unsigned>(v));
++                 static_cast<unsigned>(iv));
+   }
+ 
+   // should_try_cas is whether we'll try a compare-and-swap immediately.
+   // NOTE: optimized out when kDebugMode is false.
+-  bool should_try_cas = ((v & (kMuEvent | kMuWriter)) == kMuWriter &&
+-                         (v & (kMuWait | kMuDesig)) != kMuWait);
++  bool should_try_cas = ((iv & (kMuEvent | kMuWriter)) == kMuWriter &&
++                         (iv & (kMuWait | kMuDesig)) != kMuWait);
+ 
+   // But, we can use an alternate computation of it, that compilers
+   // currently don't find on their own.  When that changes, this function
+@@ -1743,19 +1788,19 @@ void Mutex::Unlock() {
+   static_assert(kMuWriter > kMuDesig, "Needed for should_try_cas_fast");
+ 
+   bool should_try_cas_fast =
+-      ((v ^ (kMuWriter | kMuDesig)) &
++      ((iv ^ (kMuWriter | kMuDesig)) &
+        (kMuEvent | kMuWriter | kMuWait | kMuDesig)) < (kMuWait | kMuDesig);
+ 
+   if (kDebugMode && should_try_cas != should_try_cas_fast) {
+     // We would usually use PRIdPTR here, but is not correctly implemented
+     // within the android toolchain.
+     ABSL_RAW_LOG(FATAL, "internal logic error %llx %llx %llx\n",
+-                 static_cast<long long>(v),
++                 static_cast<long long>(iv),
+                  static_cast<long long>(should_try_cas),
+                  static_cast<long long>(should_try_cas_fast));
+   }
+   if (should_try_cas_fast &&
+-      mu_.compare_exchange_strong(v, v & ~(kMuWrWait | kMuWriter),
++      mu_.compare_exchange_strong(v, zandptr(v, ~(kMuWrWait | kMuWriter)),
+                                   std::memory_order_release,
+                                   std::memory_order_relaxed)) {
+     // fast writer release (writer with no waiters or with designated waker)
+@@ -1766,7 +1811,8 @@ void Mutex::Unlock() {
+ }
+ 
+ // Requires v to represent a reader-locked state.
+-static bool ExactlyOneReader(intptr_t v) {
++static bool ExactlyOneReader(void* vp) {
++  uintptr_t v = reinterpret_cast<uintptr_t>(vp);
+   assert((v & (kMuWriter | kMuReader)) == kMuReader);
+   assert((v & kMuHigh) != 0);
+   // The more straightforward "(v & kMuHigh) == kMuOne" also works, but
+@@ -1779,19 +1825,19 @@ static bool ExactlyOneReader(intptr_t v) {
+ void Mutex::ReaderUnlock() {
+   ABSL_TSAN_MUTEX_PRE_UNLOCK(this, __tsan_mutex_read_lock);
+   DebugOnlyLockLeave(this);
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
++  void* v = mu_.load(std::memory_order_relaxed);
+   assert((v & (kMuWriter | kMuReader)) == kMuReader);
+   for (;;) {
+-    if (ABSL_PREDICT_FALSE((v & (kMuReader | kMuWait | kMuEvent)) !=
+-                           kMuReader)) {
++    if (ABSL_PREDICT_FALSE((reinterpret_cast<uintptr_t>(v) &
++                            (kMuReader | kMuWait | kMuEvent)) != kMuReader)) {
+       this->UnlockSlow(nullptr /*no waitp*/);  // take slow path
+       break;
+     }
+     // fast reader release (reader with no waiters)
+     intptr_t clear = ExactlyOneReader(v) ? kMuReader | kMuOne : kMuOne;
+-    if (ABSL_PREDICT_TRUE(
+-            mu_.compare_exchange_strong(v, v - clear, std::memory_order_release,
+-                                        std::memory_order_relaxed))) {
++    if (ABSL_PREDICT_TRUE(mu_.compare_exchange_strong(
++            v, reinterpret_cast<char*>(v) - clear, std::memory_order_release,
++            std::memory_order_relaxed))) {
+       break;
+     }
+   }
+@@ -1928,13 +1974,15 @@ static inline bool EvalConditionIgnored(Mutex* mu, const Condition* cond) {
+ //   Await,  LockWhen) so contention profiling should be suppressed.
+ bool Mutex::LockSlowWithDeadline(MuHow how, const Condition* cond,
+                                  KernelTimeout t, int flags) {
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
++  void* v = mu_.load(std::memory_order_relaxed);
+   bool unlock = false;
+-  if ((v & how->fast_need_zero) == 0 &&  // try fast acquire
++  if ((reinterpret_cast<uintptr_t>(v) & how->fast_need_zero) ==
++          0 &&  // try fast acquire
+       mu_.compare_exchange_strong(
+           v,
+-          (how->fast_or |
+-           (v & ClearDesignatedWakerMask(flags & kMuHasBlocked))) +
++          reinterpret_cast<char*>(zorptr(
++              zandptr(v, ClearDesignatedWakerMask(flags & kMuHasBlocked)),
++              how->fast_or)) +
+               how->fast_add,
+           std::memory_order_acquire, std::memory_order_relaxed)) {
+     if (cond == nullptr ||
+@@ -1970,11 +2018,12 @@ bool Mutex::LockSlowWithDeadline(MuHow how, const Condition* cond,
+     }                                                              \
+   } while (0)
+ 
+-static void CheckForMutexCorruption(intptr_t v, const char* label) {
++static void CheckForMutexCorruption(void* vp, const char* label) {
++  const uintptr_t v = reinterpret_cast<uintptr_t>(vp);
+   // Test for either of two situations that should not occur in v:
+   //   kMuWriter and kMuReader
+   //   kMuWrWait and !kMuWait
+-  const uintptr_t w = static_cast<uintptr_t>(v ^ kMuWait);
++  const uintptr_t w = v ^ kMuWait;
+   // By flipping that bit, we can now test for:
+   //   kMuWriter and kMuReader in w
+   //   kMuWrWait and kMuWait in w
+@@ -1996,8 +2045,8 @@ static void CheckForMutexCorruption(intptr_t v, const char* label) {
+ void Mutex::LockSlowLoop(SynchWaitParams* waitp, int flags) {
+   SchedulingGuard::ScopedDisable disable_rescheduling;
+   int c = 0;
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
+-  if ((v & kMuEvent) != 0) {
++  void* v = mu_.load(std::memory_order_relaxed);
++  if ((reinterpret_cast<uintptr_t>(v) & kMuEvent) != 0) {
+     PostSynchEvent(
+         this, waitp->how == kExclusive ? SYNCH_EV_LOCK : SYNCH_EV_READERLOCK);
+   }
+@@ -2007,11 +2056,12 @@ void Mutex::LockSlowLoop(SynchWaitParams* waitp, int flags) {
+   for (;;) {
+     v = mu_.load(std::memory_order_relaxed);
+     CheckForMutexCorruption(v, "Lock");
+-    if ((v & waitp->how->slow_need_zero) == 0) {
++    if ((reinterpret_cast<uintptr_t>(v) & waitp->how->slow_need_zero) == 0) {
+       if (mu_.compare_exchange_strong(
+               v,
+-              (waitp->how->fast_or |
+-               (v & ClearDesignatedWakerMask(flags & kMuHasBlocked))) +
++              reinterpret_cast<char*>(zorptr(
++                  zandptr(v, ClearDesignatedWakerMask(flags & kMuHasBlocked)),
++                  waitp->how->fast_or)) +
+                   waitp->how->fast_add,
+               std::memory_order_acquire, std::memory_order_relaxed)) {
+         if (waitp->cond == nullptr ||
+@@ -2026,40 +2076,45 @@ void Mutex::LockSlowLoop(SynchWaitParams* waitp, int flags) {
+       }
+     } else {  // need to access waiter list
+       bool dowait = false;
+-      if ((v & (kMuSpin | kMuWait)) == 0) {  // no waiters
++      if ((reinterpret_cast<uintptr_t>(v) & (kMuSpin | kMuWait)) ==
++          0) {  // no waiters
+         // This thread tries to become the one and only waiter.
+         PerThreadSynch* new_h = Enqueue(nullptr, waitp, v, flags);
+         intptr_t nv =
+-            (v & ClearDesignatedWakerMask(flags & kMuHasBlocked) & kMuLow) |
++            (reinterpret_cast<intptr_t>(v) &
++             ClearDesignatedWakerMask(flags & kMuHasBlocked) & kMuLow) |
+             kMuWait;
+         ABSL_RAW_CHECK(new_h != nullptr, "Enqueue to empty list failed");
+-        if (waitp->how == kExclusive && (v & kMuReader) != 0) {
++        if (waitp->how == kExclusive &&
++            (reinterpret_cast<uintptr_t>(v) & kMuReader) != 0) {
+           nv |= kMuWrWait;
+         }
+-        if (mu_.compare_exchange_strong(
+-                v, reinterpret_cast<intptr_t>(new_h) | nv,
+-                std::memory_order_release, std::memory_order_relaxed)) {
++        if (mu_.compare_exchange_strong(v, zorptr(new_h, nv),
++                                        std::memory_order_release,
++                                        std::memory_order_relaxed)) {
+           dowait = true;
+         } else {  // attempted Enqueue() failed
+           // zero out the waitp field set by Enqueue()
+           waitp->thread->waitp = nullptr;
+         }
+-      } else if ((v & waitp->how->slow_inc_need_zero &
++      } else if ((reinterpret_cast<uintptr_t>(v) &
++                  waitp->how->slow_inc_need_zero &
+                   IgnoreWaitingWritersMask(flags & kMuHasBlocked)) == 0) {
+         // This is a reader that needs to increment the reader count,
+         // but the count is currently held in the last waiter.
+         if (mu_.compare_exchange_strong(
+                 v,
+-                (v & ClearDesignatedWakerMask(flags & kMuHasBlocked)) |
+-                    kMuSpin | kMuReader,
++                zorptr(
++                    zandptr(v, ClearDesignatedWakerMask(flags & kMuHasBlocked)),
++                    kMuSpin | kMuReader),
+                 std::memory_order_acquire, std::memory_order_relaxed)) {
+           PerThreadSynch* h = GetPerThreadSynch(v);
+           h->readers += kMuOne;  // inc reader count in waiter
+           do {                   // release spinlock
+             v = mu_.load(std::memory_order_relaxed);
+-          } while (!mu_.compare_exchange_weak(v, (v & ~kMuSpin) | kMuReader,
+-                                              std::memory_order_release,
+-                                              std::memory_order_relaxed));
++          } while (!mu_.compare_exchange_weak(
++              v, zorptr(zandptr(v, ~kMuSpin), kMuReader),
++              std::memory_order_release, std::memory_order_relaxed));
+           if (waitp->cond == nullptr ||
+               EvalConditionAnnotated(waitp->cond, this, true, false,
+                                      waitp->how == kShared)) {
+@@ -2070,25 +2125,29 @@ void Mutex::LockSlowLoop(SynchWaitParams* waitp, int flags) {
+           flags |= kMuHasBlocked;
+           c = 0;
+         }
+-      } else if ((v & kMuSpin) == 0 &&  // attempt to queue ourselves
++      } else if ((reinterpret_cast<uintptr_t>(v) & kMuSpin) ==
++                     0 &&  // attempt to queue ourselves
+                  mu_.compare_exchange_strong(
+                      v,
+-                     (v & ClearDesignatedWakerMask(flags & kMuHasBlocked)) |
+-                         kMuSpin | kMuWait,
++                     zorptr(zandptr(v, ClearDesignatedWakerMask(flags &
++                                                                kMuHasBlocked)),
++                            kMuSpin | kMuWait),
+                      std::memory_order_acquire, std::memory_order_relaxed)) {
+         PerThreadSynch* h = GetPerThreadSynch(v);
+         PerThreadSynch* new_h = Enqueue(h, waitp, v, flags);
+         intptr_t wr_wait = 0;
+         ABSL_RAW_CHECK(new_h != nullptr, "Enqueue to list failed");
+-        if (waitp->how == kExclusive && (v & kMuReader) != 0) {
++        if (waitp->how == kExclusive &&
++            (reinterpret_cast<uintptr_t>(v) & kMuReader) != 0) {
+           wr_wait = kMuWrWait;  // give priority to a waiting writer
+         }
+         do {  // release spinlock
+           v = mu_.load(std::memory_order_relaxed);
+         } while (!mu_.compare_exchange_weak(
+             v,
+-            (v & (kMuLow & ~kMuSpin)) | kMuWait | wr_wait |
+-                reinterpret_cast<intptr_t>(new_h),
++            zorptr(new_h,
++                   (reinterpret_cast<uintptr_t>(v) & (kMuLow & ~kMuSpin)) |
++                       kMuWait | wr_wait),
+             std::memory_order_release, std::memory_order_relaxed));
+         dowait = true;
+       }
+@@ -2107,7 +2166,7 @@ void Mutex::LockSlowLoop(SynchWaitParams* waitp, int flags) {
+   ABSL_RAW_CHECK(
+       waitp->thread->waitp == nullptr || waitp->thread->suppress_fatal_errors,
+       "detected illegal recursion into Mutex code");
+-  if ((v & kMuEvent) != 0) {
++  if ((reinterpret_cast<uintptr_t>(v) & kMuEvent) != 0) {
+     PostSynchEvent(this, waitp->how == kExclusive
+                              ? SYNCH_EV_LOCK_RETURNING
+                              : SYNCH_EV_READERLOCK_RETURNING);
+@@ -2121,12 +2180,13 @@ void Mutex::LockSlowLoop(SynchWaitParams* waitp, int flags) {
+ // itself on the mutex/condvar to wait for its condition to become true.
+ ABSL_ATTRIBUTE_NOINLINE void Mutex::UnlockSlow(SynchWaitParams* waitp) {
+   SchedulingGuard::ScopedDisable disable_rescheduling;
+-  intptr_t v = mu_.load(std::memory_order_relaxed);
++  void* v = mu_.load(std::memory_order_relaxed);
+   this->AssertReaderHeld();
+   CheckForMutexCorruption(v, "Unlock");
+-  if ((v & kMuEvent) != 0) {
+-    PostSynchEvent(
+-        this, (v & kMuWriter) != 0 ? SYNCH_EV_UNLOCK : SYNCH_EV_READERUNLOCK);
++  if ((reinterpret_cast<uintptr_t>(v) & kMuEvent) != 0) {
++    PostSynchEvent(this, (reinterpret_cast<uintptr_t>(v) & kMuWriter) != 0
++                             ? SYNCH_EV_UNLOCK
++                             : SYNCH_EV_READERUNLOCK);
+   }
+   int c = 0;
+   // the waiter under consideration to wake, or zero
+@@ -2148,34 +2208,41 @@ ABSL_ATTRIBUTE_NOINLINE void Mutex::UnlockSlow(SynchWaitParams* waitp) {
+   // waiters if waitp is non-zero.
+   for (;;) {
+     v = mu_.load(std::memory_order_relaxed);
+-    if ((v & kMuWriter) != 0 && (v & (kMuWait | kMuDesig)) != kMuWait &&
++    if ((reinterpret_cast<uintptr_t>(v) & kMuWriter) != 0 &&
++        (reinterpret_cast<uintptr_t>(v) & (kMuWait | kMuDesig)) != kMuWait &&
+         waitp == nullptr) {
+       // fast writer release (writer with no waiters or with designated waker)
+-      if (mu_.compare_exchange_strong(v, v & ~(kMuWrWait | kMuWriter),
++      if (mu_.compare_exchange_strong(v, zandptr(v, ~(kMuWrWait | kMuWriter)),
+                                       std::memory_order_release,
+                                       std::memory_order_relaxed)) {
+         return;
+       }
+-    } else if ((v & (kMuReader | kMuWait)) == kMuReader && waitp == nullptr) {
++    } else if ((reinterpret_cast<uintptr_t>(v) & (kMuReader | kMuWait)) ==
++                   kMuReader &&
++               waitp == nullptr) {
+       // fast reader release (reader with no waiters)
+       intptr_t clear = ExactlyOneReader(v) ? kMuReader | kMuOne : kMuOne;
+-      if (mu_.compare_exchange_strong(v, v - clear, std::memory_order_release,
++      if (mu_.compare_exchange_strong(v, reinterpret_cast<char*>(v) - clear,
++                                      std::memory_order_release,
+                                       std::memory_order_relaxed)) {
+         return;
+       }
+-    } else if ((v & kMuSpin) == 0 &&  // attempt to get spinlock
+-               mu_.compare_exchange_strong(v, v | kMuSpin,
++    } else if ((reinterpret_cast<uintptr_t>(v) & kMuSpin) ==
++                   0 &&  // attempt to get spinlock
++               mu_.compare_exchange_strong(v, zorptr(v, kMuSpin),
+                                            std::memory_order_acquire,
+                                            std::memory_order_relaxed)) {
+-      if ((v & kMuWait) == 0) {  // no one to wake
+-        intptr_t nv;
++      if ((reinterpret_cast<uintptr_t>(v) & kMuWait) == 0) {  // no one to wake
++        void* nv;
+         bool do_enqueue = true;  // always Enqueue() the first time
+         ABSL_RAW_CHECK(waitp != nullptr,
+                        "UnlockSlow is confused");  // about to sleep
+         do {  // must loop to release spinlock as reader count may change
+           v = mu_.load(std::memory_order_relaxed);
+           // decrement reader count if there are readers
+-          intptr_t new_readers = (v >= kMuOne) ? v - kMuOne : v;
++          intptr_t new_readers = (reinterpret_cast<intptr_t>(v) >= kMuOne)
++                                     ? reinterpret_cast<intptr_t>(v) - kMuOne
++                                     : reinterpret_cast<intptr_t>(v);
+           PerThreadSynch* new_h = nullptr;
+           if (do_enqueue) {
+             // If we are enqueuing on a CondVar (waitp->cv_word != nullptr) then
+@@ -2183,20 +2250,22 @@ ABSL_ATTRIBUTE_NOINLINE void Mutex::UnlockSlow(SynchWaitParams* waitp) {
+             // succeeded, further attempts would enqueue us against *this due to
+             // Fer() handling.
+             do_enqueue = (waitp->cv_word == nullptr);
+-            new_h = Enqueue(nullptr, waitp, new_readers, kMuIsCond);
++            new_h = Enqueue(nullptr, waitp,
++                            reinterpret_cast<void*>(new_readers), kMuIsCond);
+           }
+           intptr_t clear = kMuWrWait | kMuWriter;  // by default clear write bit
+-          if ((v & kMuWriter) == 0 && ExactlyOneReader(v)) {  // last reader
++          if ((reinterpret_cast<uintptr_t>(v) & kMuWriter) == 0 &&
++              ExactlyOneReader(v)) {                          // last reader
+             clear = kMuWrWait | kMuReader;                    // clear read bit
+           }
+-          nv = (v & kMuLow & ~clear & ~kMuSpin);
++          nv = zandptr(v, kMuLow & ~clear & ~kMuSpin);
+           if (new_h != nullptr) {
+-            nv |= kMuWait | reinterpret_cast<intptr_t>(new_h);
++            nv = zorptr(new_h, reinterpret_cast<uintptr_t>(nv) | kMuWait);
+           } else {  // new_h could be nullptr if we queued ourselves on a
+                     // CondVar
+             // In that case, we must place the reader count back in the mutex
+             // word, as Enqueue() did not store it in the new waiter.
+-            nv |= new_readers & kMuHigh;
++            nv = zorptr(nv, new_readers & kMuHigh);
+           }
+           // release spinlock & our lock; retry if reader-count changed
+           // (writer count cannot change since we hold lock)
+@@ -2208,16 +2277,17 @@ ABSL_ATTRIBUTE_NOINLINE void Mutex::UnlockSlow(SynchWaitParams* waitp) {
+       // There are waiters.
+       // Set h to the head of the circular waiter list.
+       PerThreadSynch* h = GetPerThreadSynch(v);
+-      if ((v & kMuReader) != 0 && (h->readers & kMuHigh) > kMuOne) {
++      if ((reinterpret_cast<uintptr_t>(v) & kMuReader) != 0 &&
++          (h->readers & kMuHigh) > kMuOne) {
+         // a reader but not the last
+         h->readers -= kMuOne;    // release our lock
+-        intptr_t nv = v;         // normally just release spinlock
++        void* nv = v;            // normally just release spinlock
+         if (waitp != nullptr) {  // but waitp!=nullptr => must queue ourselves
+           PerThreadSynch* new_h = Enqueue(h, waitp, v, kMuIsCond);
+           ABSL_RAW_CHECK(new_h != nullptr,
+                          "waiters disappeared during Enqueue()!");
+-          nv &= kMuLow;
+-          nv |= kMuWait | reinterpret_cast<intptr_t>(new_h);
++          nv = zorptr(new_h,
++                      kMuWait | (reinterpret_cast<uintptr_t>(nv) & kMuLow));
+         }
+         mu_.store(nv, std::memory_order_release);  // release spinlock
+         // can release with a store because there were waiters
+@@ -2266,14 +2336,14 @@ ABSL_ATTRIBUTE_NOINLINE void Mutex::UnlockSlow(SynchWaitParams* waitp) {
+         // old_h if it's set.  If old_h==h, there's no one to wakeup at all.
+         if (old_h == h) {  // we've searched before, and nothing's new
+                            // so there's no one to wake.
+-          intptr_t nv = (v & ~(kMuReader | kMuWriter | kMuWrWait));
++          void* nv = zandptr(v, ~(kMuReader | kMuWriter | kMuWrWait));
+           h->readers = 0;
+           h->maybe_unlocking = false;  // finished unlocking
+           if (waitp != nullptr) {      // we must queue ourselves and sleep
+             PerThreadSynch* new_h = Enqueue(h, waitp, v, kMuIsCond);
+-            nv &= kMuLow;
++            nv = zandptr(nv, kMuLow);
+             if (new_h != nullptr) {
+-              nv |= kMuWait | reinterpret_cast<intptr_t>(new_h);
++              nv = zorptr(new_h, reinterpret_cast<uintptr_t>(nv) | kMuWait);
+             }  // else new_h could be nullptr if we queued ourselves on a
+                // CondVar
+           }
+@@ -2366,7 +2436,7 @@ ABSL_ATTRIBUTE_NOINLINE void Mutex::UnlockSlow(SynchWaitParams* waitp) {
+       // singly-linked list wake_list.  Returns the new head.
+       h = DequeueAllWakeable(h, pw, &wake_list);
+ 
+-      intptr_t nv = (v & kMuEvent) | kMuDesig;
++      void* nv = zorptr(zandptr(v, kMuEvent), kMuDesig);
+       // assume no waiters left,
+       // set kMuDesig for INV1a
+ 
+@@ -2382,7 +2452,7 @@ ABSL_ATTRIBUTE_NOINLINE void Mutex::UnlockSlow(SynchWaitParams* waitp) {
+       if (h != nullptr) {  // there are waiters left
+         h->readers = 0;
+         h->maybe_unlocking = false;  // finished unlocking
+-        nv |= wr_wait | kMuWait | reinterpret_cast<intptr_t>(h);
++        nv = zorptr(h, reinterpret_cast<uintptr_t>(nv) | wr_wait | kMuWait);
+       }
+ 
+       // release both spinlock & lock
+@@ -2447,7 +2517,7 @@ void Mutex::Fer(PerThreadSynch* w) {
+   // The CondVar timeout is not relevant for the Mutex wait.
+   w->waitp->timeout = {};
+   for (;;) {
+-    intptr_t v = mu_.load(std::memory_order_relaxed);
++    void* v = mu_.load(std::memory_order_relaxed);
+     // Note: must not queue if the mutex is unlocked (nobody will wake it).
+     // For example, we can have only kMuWait (conditional) or maybe
+     // kMuWait|kMuWrWait.
+@@ -2456,25 +2526,28 @@ void Mutex::Fer(PerThreadSynch* w) {
+     // us if we queue.
+     const intptr_t conflicting =
+         kMuWriter | (w->waitp->how == kShared ? 0 : kMuReader);
+-    if ((v & conflicting) == 0) {
++    if ((reinterpret_cast<uintptr_t>(v) & conflicting) == 0) {
+       w->next = nullptr;
+       w->state.store(PerThreadSynch::kAvailable, std::memory_order_release);
+       IncrementSynchSem(this, w);
+       return;
+     } else {
+-      if ((v & (kMuSpin | kMuWait)) == 0) {  // no waiters
++      if ((reinterpret_cast<uintptr_t>(v) & (kMuSpin | kMuWait)) ==
++          0) {  // no waiters
+         // This thread tries to become the one and only waiter.
+         PerThreadSynch* new_h =
+             Enqueue(nullptr, w->waitp, v, kMuIsCond | kMuIsFer);
+         ABSL_RAW_CHECK(new_h != nullptr,
+                        "Enqueue failed");  // we must queue ourselves
+         if (mu_.compare_exchange_strong(
+-                v, reinterpret_cast<intptr_t>(new_h) | (v & kMuLow) | kMuWait,
++                v,
++                zorptr(new_h,
++                       (reinterpret_cast<uintptr_t>(v) & kMuLow) | kMuWait),
+                 std::memory_order_release, std::memory_order_relaxed)) {
+           return;
+         }
+-      } else if ((v & kMuSpin) == 0 &&
+-                 mu_.compare_exchange_strong(v, v | kMuSpin | kMuWait)) {
++      } else if ((reinterpret_cast<uintptr_t>(v) & kMuSpin) == 0 &&
++                 mu_.compare_exchange_strong(v, zorptr(v, kMuSpin | kMuWait))) {
+         PerThreadSynch* h = GetPerThreadSynch(v);
+         PerThreadSynch* new_h = Enqueue(h, w->waitp, v, kMuIsCond | kMuIsFer);
+         ABSL_RAW_CHECK(new_h != nullptr,
+@@ -2483,8 +2556,8 @@ void Mutex::Fer(PerThreadSynch* w) {
+           v = mu_.load(std::memory_order_relaxed);
+         } while (!mu_.compare_exchange_weak(
+             v,
+-            (v & kMuLow & ~kMuSpin) | kMuWait |
+-                reinterpret_cast<intptr_t>(new_h),
++            zorptr(new_h, (reinterpret_cast<uintptr_t>(v) & kMuLow & ~kMuSpin) |
++                              kMuWait),
+             std::memory_order_release, std::memory_order_relaxed));
+         return;
+       }
+@@ -2494,7 +2567,8 @@ void Mutex::Fer(PerThreadSynch* w) {
+ }
+ 
+ void Mutex::AssertHeld() const {
+-  if ((mu_.load(std::memory_order_relaxed) & kMuWriter) == 0) {
++  if ((reinterpret_cast<uintptr_t>(mu_.load(std::memory_order_relaxed)) &
++       kMuWriter) == 0) {
+     SynchEvent* e = GetSynchEvent(this);
+     ABSL_RAW_LOG(FATAL, "thread should hold write lock on Mutex %p %s",
+                  static_cast<const void*>(this), (e == nullptr ? "" : e->name));
+@@ -2502,7 +2576,8 @@ void Mutex::AssertHeld() const {
+ }
+ 
+ void Mutex::AssertReaderHeld() const {
+-  if ((mu_.load(std::memory_order_relaxed) & (kMuReader | kMuWriter)) == 0) {
++  if ((reinterpret_cast<uintptr_t>(mu_.load(std::memory_order_relaxed)) &
++       (kMuReader | kMuWriter)) == 0) {
+     SynchEvent* e = GetSynchEvent(this);
+     ABSL_RAW_LOG(FATAL,
+                  "thread should hold at least a read lock on Mutex %p %s",
+@@ -2535,14 +2610,17 @@ void CondVar::EnableDebugLog(const char* name) {
+ // Remove thread s from the list of waiters on this condition variable.
+ void CondVar::Remove(PerThreadSynch* s) {
+   SchedulingGuard::ScopedDisable disable_rescheduling;
+-  intptr_t v;
++  void* v;
+   int c = 0;
+   for (v = cv_.load(std::memory_order_relaxed);;
+        v = cv_.load(std::memory_order_relaxed)) {
+-    if ((v & kCvSpin) == 0 &&  // attempt to acquire spinlock
+-        cv_.compare_exchange_strong(v, v | kCvSpin, std::memory_order_acquire,
++    if ((reinterpret_cast<uintptr_t>(v) & kCvSpin) ==
++            0 &&  // attempt to acquire spinlock
++        cv_.compare_exchange_strong(v, zorptr(v, kCvSpin),
++                                    std::memory_order_acquire,
+                                     std::memory_order_relaxed)) {
+-      PerThreadSynch* h = reinterpret_cast<PerThreadSynch*>(v & ~kCvLow);
++      PerThreadSynch* h =
++          reinterpret_cast<PerThreadSynch*>(zandptr(v, ~kCvLow));
+       if (h != nullptr) {
+         PerThreadSynch* w = h;
+         while (w->next != s && w->next != h) {  // search for thread
+@@ -2558,7 +2636,7 @@ void CondVar::Remove(PerThreadSynch* s) {
+         }
+       }
+       // release spinlock
+-      cv_.store((v & kCvEvent) | reinterpret_cast<intptr_t>(h),
++      cv_.store(zorptr(h, reinterpret_cast<uintptr_t>(v) & kCvEvent),
+                 std::memory_order_release);
+       return;
+     } else {
+@@ -2587,13 +2665,13 @@ static void CondVarEnqueue(SynchWaitParams* waitp) {
+   // must do this before we queue ourselves so that cv_word will be null
+   // when seen by the dequeuer, who may wish immediately to requeue
+   // this thread on another queue.
+-  std::atomic<intptr_t>* cv_word = waitp->cv_word;
++  std::atomic<void*>* cv_word = waitp->cv_word;
+   waitp->cv_word = nullptr;
+ 
+-  intptr_t v = cv_word->load(std::memory_order_relaxed);
++  void* v = cv_word->load(std::memory_order_relaxed);
+   int c = 0;
+-  while ((v & kCvSpin) != 0 ||  // acquire spinlock
+-         !cv_word->compare_exchange_weak(v, v | kCvSpin,
++  while ((reinterpret_cast<uintptr_t>(v) & kCvSpin) != 0 ||  // acquire spinlock
++         !cv_word->compare_exchange_weak(v, zorptr(v, kCvSpin),
+                                          std::memory_order_acquire,
+                                          std::memory_order_relaxed)) {
+     c = synchronization_internal::MutexDelay(c, GENTLE);
+@@ -2601,7 +2679,7 @@ static void CondVarEnqueue(SynchWaitParams* waitp) {
+   }
+   ABSL_RAW_CHECK(waitp->thread->waitp == nullptr, "waiting when shouldn't be");
+   waitp->thread->waitp = waitp;  // prepare ourselves for waiting
+-  PerThreadSynch* h = reinterpret_cast<PerThreadSynch*>(v & ~kCvLow);
++  PerThreadSynch* h = reinterpret_cast<PerThreadSynch*>(zandptr(v, ~kCvLow));
+   if (h == nullptr) {  // add this thread to waiter list
+     waitp->thread->next = waitp->thread;
+   } else {
+@@ -2610,21 +2688,24 @@ static void CondVarEnqueue(SynchWaitParams* waitp) {
+   }
+   waitp->thread->state.store(PerThreadSynch::kQueued,
+                              std::memory_order_relaxed);
+-  cv_word->store((v & kCvEvent) | reinterpret_cast<intptr_t>(waitp->thread),
+-                 std::memory_order_release);
++  cv_word->store(
++      zorptr(waitp->thread, reinterpret_cast<uintptr_t>(v) & kCvEvent),
++      std::memory_order_release);
+ }
+ 
+ bool CondVar::WaitCommon(Mutex* mutex, KernelTimeout t) {
+   bool rc = false;  // return value; true iff we timed-out
+ 
+-  intptr_t mutex_v = mutex->mu_.load(std::memory_order_relaxed);
+-  Mutex::MuHow mutex_how = ((mutex_v & kMuWriter) != 0) ? kExclusive : kShared;
++  void* mutex_v = mutex->mu_.load(std::memory_order_relaxed);
++  Mutex::MuHow mutex_how =
++      ((reinterpret_cast<uintptr_t>(mutex_v) & kMuWriter) != 0) ? kExclusive
++                                                                : kShared;
+   ABSL_TSAN_MUTEX_PRE_UNLOCK(mutex, TsanFlags(mutex_how));
+ 
+   // maybe trace this call
+-  intptr_t v = cv_.load(std::memory_order_relaxed);
++  void* v = cv_.load(std::memory_order_relaxed);
+   cond_var_tracer("Wait", this);
+-  if ((v & kCvEvent) != 0) {
++  if ((reinterpret_cast<uintptr_t>(v) & kCvEvent) != 0) {
+     PostSynchEvent(this, SYNCH_EV_WAIT);
+   }
+ 
+@@ -2667,7 +2748,7 @@ bool CondVar::WaitCommon(Mutex* mutex, KernelTimeout t) {
+ 
+   // maybe trace this call
+   cond_var_tracer("Unwait", this);
+-  if ((v & kCvEvent) != 0) {
++  if ((reinterpret_cast<uintptr_t>(v) & kCvEvent) != 0) {
+     PostSynchEvent(this, SYNCH_EV_WAIT_RETURNING);
+   }
+ 
+@@ -2685,14 +2766,16 @@ bool CondVar::WaitCommon(Mutex* mutex, KernelTimeout t) {
+ void CondVar::Signal() {
+   SchedulingGuard::ScopedDisable disable_rescheduling;
+   ABSL_TSAN_MUTEX_PRE_SIGNAL(nullptr, 0);
+-  intptr_t v;
++  void* v;
+   int c = 0;
+   for (v = cv_.load(std::memory_order_relaxed); v != 0;
+        v = cv_.load(std::memory_order_relaxed)) {
+-    if ((v & kCvSpin) == 0 &&  // attempt to acquire spinlock
+-        cv_.compare_exchange_strong(v, v | kCvSpin, std::memory_order_acquire,
++    if ((reinterpret_cast<uintptr_t>(v) & kCvSpin) ==
++            0 &&  // attempt to acquire spinlock
++        cv_.compare_exchange_strong(v, zorptr(v, kCvSpin),
++                                    std::memory_order_acquire,
+                                     std::memory_order_relaxed)) {
+-      PerThreadSynch* h = reinterpret_cast<PerThreadSynch*>(v & ~kCvLow);
++      PerThreadSynch* h = reinterpret_cast<PerThreadSynch*>(zandptr(v, ~kCvLow));
+       PerThreadSynch* w = nullptr;
+       if (h != nullptr) {  // remove first waiter
+         w = h->next;
+@@ -2703,13 +2786,13 @@ void CondVar::Signal() {
+         }
+       }
+       // release spinlock
+-      cv_.store((v & kCvEvent) | reinterpret_cast<intptr_t>(h),
++      cv_.store(zorptr(h, reinterpret_cast<uintptr_t>(v) & kCvEvent),
+                 std::memory_order_release);
+       if (w != nullptr) {
+         w->waitp->cvmu->Fer(w);  // wake waiter, if there was one
+         cond_var_tracer("Signal wakeup", this);
+       }
+-      if ((v & kCvEvent) != 0) {
++      if ((reinterpret_cast<uintptr_t>(v) & kCvEvent) != 0) {
+         PostSynchEvent(this, SYNCH_EV_SIGNAL);
+       }
+       ABSL_TSAN_MUTEX_POST_SIGNAL(nullptr, 0);
+@@ -2723,7 +2806,7 @@ void CondVar::Signal() {
+ 
+ void CondVar::SignalAll() {
+   ABSL_TSAN_MUTEX_PRE_SIGNAL(nullptr, 0);
+-  intptr_t v;
++  void* v;
+   int c = 0;
+   for (v = cv_.load(std::memory_order_relaxed); v != 0;
+        v = cv_.load(std::memory_order_relaxed)) {
+@@ -2732,10 +2815,11 @@ void CondVar::SignalAll() {
+     // compare and swap.   We then have the entire list in our hands,
+     // which cannot be changing since we grabbed it while no one
+     // held the lock.
+-    if ((v & kCvSpin) == 0 &&
+-        cv_.compare_exchange_strong(v, v & kCvEvent, std::memory_order_acquire,
++    if ((reinterpret_cast<uintptr_t>(v) & kCvSpin) == 0 &&
++        cv_.compare_exchange_strong(v, zandptr(v, kCvEvent),
++                                    std::memory_order_acquire,
+                                     std::memory_order_relaxed)) {
+-      PerThreadSynch* h = reinterpret_cast<PerThreadSynch*>(v & ~kCvLow);
++      PerThreadSynch* h = reinterpret_cast<PerThreadSynch*>(zandptr(v, ~kCvLow));
+       if (h != nullptr) {
+         PerThreadSynch* w;
+         PerThreadSynch* n = h->next;
+@@ -2746,7 +2830,7 @@ void CondVar::SignalAll() {
+         } while (w != h);
+         cond_var_tracer("SignalAll wakeup", this);
+       }
+-      if ((v & kCvEvent) != 0) {
++      if ((reinterpret_cast<uintptr_t>(v) & kCvEvent) != 0) {
+         PostSynchEvent(this, SYNCH_EV_SIGNALALL);
+       }
+       ABSL_TSAN_MUTEX_POST_SIGNAL(nullptr, 0);
+diff --git a/absl/synchronization/mutex.h b/absl/synchronization/mutex.h
+index 78b1c7a0..536874d4 100644
+--- a/absl/synchronization/mutex.h
++++ b/absl/synchronization/mutex.h
+@@ -507,7 +507,7 @@ class ABSL_LOCKABLE ABSL_ATTRIBUTE_WARN_UNUSED Mutex {
+   static void InternalAttemptToUseMutexInFatalSignalHandler();
+ 
+  private:
+-  std::atomic<intptr_t> mu_;  // The Mutex state.
++  std::atomic<void*> mu_;  // The Mutex state.
+ 
+   // Post()/Wait() versus associated PerThreadSem; in class for required
+   // friendship with PerThreadSem.
+@@ -1000,7 +1000,7 @@ class CondVar {
+   bool WaitCommon(Mutex* absl_nonnull mutex,
+                   synchronization_internal::KernelTimeout t);
+   void Remove(base_internal::PerThreadSynch* absl_nonnull s);
+-  std::atomic<intptr_t> cv_;  // Condition variable state.
++  std::atomic<void*> cv_;  // Condition variable state.
+   CondVar(const CondVar&) = delete;
+   CondVar& operator=(const CondVar&) = delete;
+ };

@@ -1,0 +1,74 @@
+diff --git a/MODULE.bazel b/MODULE.bazel
+new file mode 100644
+index 0000000..2db970a
+--- /dev/null
++++ b/MODULE.bazel
+@@ -0,0 +1,23 @@
++module(
++    name = "snappy",
++    version = "1.2.1",
++    compatibility_level = 1,
++)
++
++bazel_dep(
++    name = "googletest",
++    version = "1.14.0.bcr.1",
++    dev_dependency = True,
++    repo_name = "com_google_googletest",
++)
++bazel_dep(
++    name = "google_benchmark",
++    version = "1.8.3",
++    dev_dependency = True,
++    repo_name = "com_google_benchmark",
++)
++
++bazel_dep(
++    name = "platforms",
++    version = "0.0.9",
++)
+diff --git a/snappy-internal.h b/snappy-internal.h
+index ae78247..9da0c9a 100644
+--- a/snappy-internal.h
++++ b/snappy-internal.h
+@@ -233,7 +233,7 @@ static inline std::pair<size_t, bool> FindMatchLength(const char* s1,
+       int shift = Bits::FindLSBSetNonZero64(xorval);
+       size_t matched_bytes = shift >> 3;
+       uint64_t a3 = UNALIGNED_LOAD64(s2 + 4);
+-#ifndef __x86_64__
++#if !defined(__x86_64__) || defined(__FILC__)
+       a2 = static_cast<uint32_t>(xorval) == 0 ? a3 : a2;
+ #else
+       // Ideally this would just be
+@@ -276,7 +276,7 @@ static inline std::pair<size_t, bool> FindMatchLength(const char* s1,
+       int shift = Bits::FindLSBSetNonZero64(xorval);
+       size_t matched_bytes = shift >> 3;
+       uint64_t a3 = UNALIGNED_LOAD64(s2 + 4);
+-#ifndef __x86_64__
++#if !defined(__x86_64__) || defined(__FILC__)
+       a2 = static_cast<uint32_t>(xorval) == 0 ? a3 : a2;
+ #else
+       asm("testl %k2, %k2\n\t"
+diff --git a/snappy.cc b/snappy.cc
+index 56b8c82..2be0553 100644
+--- a/snappy.cc
++++ b/snappy.cc
+@@ -1236,7 +1236,7 @@ void MemCopy64(char* dst, const void* src, size_t size) {
+   // might copy more than size bytes the copy still might overlap past size.
+   // E.g. if src and dst appear consecutively in memory (src + size >= dst).
+   // TODO: Investigate wider copies on other platforms.
+-#if defined(__x86_64__) && defined(__AVX__)
++#if defined(__x86_64__) && defined(__AVX__) && !defined(__FILC__)
+   assert(kShortMemCopy <= 32);
+   __m256i data = _mm256_lddqu_si256(static_cast<const __m256i *>(src));
+   _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst), data);
+@@ -1311,7 +1311,8 @@ inline size_t AdvanceToNextTagX86Optimized(const uint8_t** ip_p, size_t* tag) {
+   size_t literal_len = *tag >> 2;
+   size_t tag_type = *tag;
+   bool is_literal;
+-#if defined(__GCC_ASM_FLAG_OUTPUTS__) && defined(__x86_64__)
++#if defined(__GCC_ASM_FLAG_OUTPUTS__) && defined(__x86_64__) && \
++    !defined(__FILC__)
+   // TODO clang misses the fact that the (c & 3) already correctly
+   // sets the zero flag.
+   asm("and $3, %k[tag_type]\n\t"

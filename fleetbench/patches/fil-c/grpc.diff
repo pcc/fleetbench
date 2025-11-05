@@ -1,0 +1,1115 @@
+diff --git a/include/grpc/event_engine/event_engine.h b/include/grpc/event_engine/event_engine.h
+index d2c91ca596..f72aea6806 100644
+--- a/include/grpc/event_engine/event_engine.h
++++ b/include/grpc/event_engine/event_engine.h
+@@ -139,7 +139,7 @@ class EventEngine : public std::enable_shared_from_this<EventEngine>,
+   /// \a TaskHandles are returned by \a Run* methods, and can be given to the
+   /// \a Cancel method.
+   struct TaskHandle {
+-    intptr_t keys[2];
++    void* keys[2];
+     static const GRPC_DLL TaskHandle kInvalid;
+   };
+   /// A handle to a cancellable connection attempt.
+@@ -730,7 +730,9 @@ void AbslStringify(Sink& out, const EventEngine::ConnectionHandle& handle) {
+ 
+ template <typename Sink>
+ void AbslStringify(Sink& out, const EventEngine::TaskHandle& handle) {
+-  out.Append(detail::FormatHandleString(handle.keys[0], handle.keys[1]));
++  out.Append(
++      detail::FormatHandleString(reinterpret_cast<uint64_t>(handle.keys[0]),
++                                 reinterpret_cast<uint64_t>(handle.keys[1])));
+ }
+ 
+ }  // namespace experimental
+diff --git a/include/grpc/support/atm_gcc_atomic.h b/include/grpc/support/atm_gcc_atomic.h
+index 29496b5489..c30d5b66e8 100644
+--- a/include/grpc/support/atm_gcc_atomic.h
++++ b/include/grpc/support/atm_gcc_atomic.h
+@@ -29,7 +29,7 @@
+ extern "C" {
+ #endif
+ 
+-typedef intptr_t gpr_atm;
++typedef void* gpr_atm;
+ #define GPR_ATM_MAX INTPTR_MAX
+ #define GPR_ATM_MIN INTPTR_MIN
+ 
+@@ -38,14 +38,14 @@ typedef intptr_t gpr_atm;
+ #define gpr_atm_acq_load(p) (__atomic_load_n((p), __ATOMIC_ACQUIRE))
+ #define gpr_atm_no_barrier_load(p) (__atomic_load_n((p), __ATOMIC_RELAXED))
+ #define gpr_atm_rel_store(p, value) \
+-  (__atomic_store_n((p), (intptr_t)(value), __ATOMIC_RELEASE))
++  (__atomic_store_n((p), (void*)(value), __ATOMIC_RELEASE))
+ #define gpr_atm_no_barrier_store(p, value) \
+-  (__atomic_store_n((p), (intptr_t)(value), __ATOMIC_RELAXED))
++  (__atomic_store_n((p), (void*)(value), __ATOMIC_RELAXED))
+ 
+ #define gpr_atm_no_barrier_fetch_add(p, delta) \
+-  __atomic_fetch_add((p), (intptr_t)(delta), __ATOMIC_RELAXED)
++  __atomic_fetch_add((uintptr_t*)(p), (uintptr_t)(delta), __ATOMIC_RELAXED)
+ #define gpr_atm_full_fetch_add(p, delta) \
+-  __atomic_fetch_add((p), (intptr_t)(delta), __ATOMIC_ACQ_REL)
++  __atomic_fetch_add((uintptr_t*)(p), (uintptr_t)(delta), __ATOMIC_ACQ_REL)
+ 
+ static __inline int gpr_atm_no_barrier_cas(gpr_atm* p, gpr_atm o, gpr_atm n) {
+   // Need to be c89 compatible, so we can't use false for the fourth argument.
+diff --git a/include/grpcpp/completion_queue.h b/include/grpcpp/completion_queue.h
+index 359fc6996e..66a622efe2 100644
+--- a/include/grpcpp/completion_queue.h
++++ b/include/grpcpp/completion_queue.h
+@@ -372,13 +372,13 @@ class CompletionQueue : private grpc::internal::GrpcLibrary {
+   /// registration must take place before CQ shutdown (which must be maintained
+   /// elsewhere)
+   void InitialAvalanching() {
+-    gpr_atm_rel_store(&avalanches_in_flight_, gpr_atm{1});
++    gpr_atm_rel_store(&avalanches_in_flight_, 1);
+   }
+   void RegisterAvalanching() {
+-    gpr_atm_no_barrier_fetch_add(&avalanches_in_flight_, gpr_atm{1});
++    gpr_atm_no_barrier_fetch_add(&avalanches_in_flight_, 1);
+   }
+   void CompleteAvalanching() {
+-    if (gpr_atm_no_barrier_fetch_add(&avalanches_in_flight_, gpr_atm{-1}) ==
++    if (gpr_atm_no_barrier_fetch_add(&avalanches_in_flight_, -1) ==
+         1) {
+       grpc_completion_queue_shutdown(cq_);
+     }
+diff --git a/src/core/lib/event_engine/event_engine.cc b/src/core/lib/event_engine/event_engine.cc
+index 30d34b0b59..096b9b8d3f 100644
+--- a/src/core/lib/event_engine/event_engine.cc
++++ b/src/core/lib/event_engine/event_engine.cc
+@@ -25,7 +25,8 @@ EventEngine::Endpoint::WriteArgs::~WriteArgs() {
+   }
+ }
+ 
+-const EventEngine::TaskHandle EventEngine::TaskHandle::kInvalid = {-1, -1};
++const EventEngine::TaskHandle EventEngine::TaskHandle::kInvalid = {
++    reinterpret_cast<void*>(-1), reinterpret_cast<void*>(-1)};
+ const EventEngine::ConnectionHandle EventEngine::ConnectionHandle::kInvalid = {
+     -1, -1};
+ 
+@@ -43,7 +44,8 @@ bool eq(const T& lhs, const T& rhs) {
+ }
+ template <typename T>
+ std::ostream& printout(std::ostream& out, const T& handle) {
+-  out << detail::FormatHandleString(handle.keys[0], handle.keys[1]);
++  out << detail::FormatHandleString((uint64_t)handle.keys[0],
++                                    (uint64_t)handle.keys[1]);
+   return out;
+ }
+ }  // namespace
+diff --git a/src/core/lib/event_engine/handle_containers.h b/src/core/lib/event_engine/handle_containers.h
+index b01854b71b..6ebba17265 100644
+--- a/src/core/lib/event_engine/handle_containers.h
++++ b/src/core/lib/event_engine/handle_containers.h
+@@ -33,7 +33,8 @@ struct TaskHandleComparator {
+     using HashType = std::pair<const intptr_t, const intptr_t>;
+     using is_transparent = void;
+     size_t operator()(const TaskHandle& handle) const {
+-      return absl::Hash<HashType>()({handle.keys[0], handle.keys[1]});
++      return absl::Hash<HashType>()(
++          {(intptr_t)handle.keys[0], (intptr_t)handle.keys[1]});
+     }
+   };
+ };
+diff --git a/src/core/lib/event_engine/posix_engine/lockfree_event.cc b/src/core/lib/event_engine/posix_engine/lockfree_event.cc
+index eda19bb2dc..88403ea270 100644
+--- a/src/core/lib/event_engine/posix_engine/lockfree_event.cc
++++ b/src/core/lib/event_engine/posix_engine/lockfree_event.cc
+@@ -66,24 +66,26 @@ void LockfreeEvent::InitEvent() {
+   // state, while a file descriptor is on a freelist. In such a state it may
+   // be SetReady'd, and so we need to perform an atomic operation here to
+   // ensure no races
+-  state_.store(kClosureNotReady, std::memory_order_relaxed);
++  state_.store(reinterpret_cast<void*>(kClosureNotReady),
++               std::memory_order_relaxed);
+ }
+ 
+ void LockfreeEvent::DestroyEvent() {
+-  intptr_t curr;
++  void* curr;
+   do {
+     curr = state_.load(std::memory_order_relaxed);
+-    if (curr & kShutdownBit) {
+-      grpc_core::internal::StatusFreeHeapPtr(curr & ~kShutdownBit);
++    if (reinterpret_cast<uintptr_t>(curr) & kShutdownBit) {
++      grpc_core::internal::StatusFreeHeapPtr(zandptr(curr, ~kShutdownBit));
+     } else {
+-      CHECK(curr == kClosureNotReady || curr == kClosureReady);
++      CHECK(reinterpret_cast<uintptr_t>(curr) == kClosureNotReady ||
++            reinterpret_cast<uintptr_t>(curr) == kClosureReady);
+     }
+     // we CAS in a shutdown, no error value here. If this event is interacted
+     // with post-deletion (see the note in the constructor) we want the bit
+     // pattern to prevent error retention in a deleted object
+-  } while (!state_.compare_exchange_strong(curr, kShutdownBit,
+-                                           std::memory_order_acq_rel,
+-                                           std::memory_order_acquire));
++  } while (!state_.compare_exchange_strong(
++      curr, reinterpret_cast<void*>(kShutdownBit), std::memory_order_acq_rel,
++      std::memory_order_acquire));
+ }
+ 
+ void LockfreeEvent::NotifyOn(PosixEngineClosure* closure) {
+@@ -94,14 +96,14 @@ void LockfreeEvent::NotifyOn(PosixEngineClosure* closure) {
+   // into the loop. This is because if any of the compare_exchange_strong
+   // operations inside the loop return false, they automatically update curr
+   // with the new value. So it doesn't need to be loaded again.
+-  intptr_t curr = state_.load(std::memory_order_acquire);
++  void* curr = state_.load(std::memory_order_acquire);
+   while (true) {
+-    switch (curr) {
++    switch (reinterpret_cast<uintptr_t>(curr)) {
+       case kClosureNotReady: {
+         // kClosureNotReady -> <closure>.
+ 
+         if (state_.compare_exchange_strong(
+-                curr, reinterpret_cast<intptr_t>(closure),
++                curr, reinterpret_cast<void*>(closure),
+                 std::memory_order_acq_rel, std::memory_order_acquire)) {
+           return;  // Successful. Return
+         }
+@@ -114,9 +116,9 @@ void LockfreeEvent::NotifyOn(PosixEngineClosure* closure) {
+         // successful. If not, the state most likely transitioned to shutdown.
+         // We should retry.
+ 
+-        if (state_.compare_exchange_strong(curr, kClosureNotReady,
+-                                           std::memory_order_acq_rel,
+-                                           std::memory_order_acquire)) {
++        if (state_.compare_exchange_strong(
++                curr, reinterpret_cast<void*>(kClosureNotReady),
++                std::memory_order_acq_rel, std::memory_order_acquire)) {
+           scheduler_->Run(closure);
+           return;  // Successful. Return.
+         }
+@@ -127,9 +129,9 @@ void LockfreeEvent::NotifyOn(PosixEngineClosure* closure) {
+         // 'curr' is either a closure or the fd is shutdown(in which case 'curr'
+         // contains a pointer to the shutdown-error). If the fd is shutdown,
+         // schedule the closure with the shutdown error
+-        if ((curr & kShutdownBit) > 0) {
+-          absl::Status shutdown_err =
+-              grpc_core::internal::StatusGetFromHeapPtr(curr & ~kShutdownBit);
++        if ((reinterpret_cast<uintptr_t>(curr) & kShutdownBit) > 0) {
++          absl::Status shutdown_err = grpc_core::internal::StatusGetFromHeapPtr(
++              zandptr(curr, ~kShutdownBit));
+           closure->SetStatus(shutdown_err);
+           scheduler_->Run(closure);
+           return;
+@@ -147,16 +149,16 @@ void LockfreeEvent::NotifyOn(PosixEngineClosure* closure) {
+ }
+ 
+ bool LockfreeEvent::SetShutdown(absl::Status shutdown_error) {
+-  intptr_t status_ptr = grpc_core::internal::StatusAllocHeapPtr(shutdown_error);
+-  gpr_atm new_state = status_ptr | kShutdownBit;
++  void* status_ptr = grpc_core::internal::StatusAllocHeapPtr(shutdown_error);
++  gpr_atm new_state = zorptr(status_ptr, kShutdownBit);
+   // The load() needs to be performed only once before entry
+   // into the loop. This is because if any of the compare_exchange_strong
+   // operations inside the loop return false, they automatically update curr
+   // with the new value. So it doesn't need to be loaded again.
+-  intptr_t curr = state_.load(std::memory_order_acquire);
++  void* curr = state_.load(std::memory_order_acquire);
+ 
+   while (true) {
+-    switch (curr) {
++    switch (reinterpret_cast<uintptr_t>(curr)) {
+       case kClosureReady:
+       case kClosureNotReady:
+         // Need a full barrier here so that the initial load in notify_on
+@@ -172,7 +174,7 @@ bool LockfreeEvent::SetShutdown(absl::Status shutdown_error) {
+         // 'curr' is either a closure or the fd is already shutdown
+ 
+         // If fd is already shutdown, we are done.
+-        if ((curr & kShutdownBit) > 0) {
++        if ((reinterpret_cast<uintptr_t>(curr) & kShutdownBit) > 0) {
+           grpc_core::internal::StatusFreeHeapPtr(status_ptr);
+           return false;
+         }
+@@ -204,18 +206,18 @@ void LockfreeEvent::SetReady() {
+   // into the loop. This is because if any of the compare_exchange_strong
+   // operations inside the loop return false, they automatically update curr
+   // with the new value. So it doesn't need to be loaded again.
+-  intptr_t curr = state_.load(std::memory_order_acquire);
++  void* curr = state_.load(std::memory_order_acquire);
+   while (true) {
+-    switch (curr) {
++    switch (reinterpret_cast<uintptr_t>(curr)) {
+       case kClosureReady: {
+         // Already ready. We are done here.
+         return;
+       }
+ 
+       case kClosureNotReady: {
+-        if (state_.compare_exchange_strong(curr, kClosureReady,
+-                                           std::memory_order_acq_rel,
+-                                           std::memory_order_acquire)) {
++        if (state_.compare_exchange_strong(
++                curr, reinterpret_cast<void*>(kClosureReady),
++                std::memory_order_acq_rel, std::memory_order_acquire)) {
+           return;  // early out
+         }
+         break;  // retry
+@@ -223,12 +225,12 @@ void LockfreeEvent::SetReady() {
+ 
+       default: {
+         // 'curr' is either a closure or the fd is shutdown
+-        if ((curr & kShutdownBit) > 0) {
++        if ((reinterpret_cast<uintptr_t>(curr) & kShutdownBit) > 0) {
+           // The fd is shutdown. Do nothing.
+           return;
+-        } else if (state_.compare_exchange_strong(curr, kClosureNotReady,
+-                                                  std::memory_order_acq_rel,
+-                                                  std::memory_order_acquire)) {
++        } else if (state_.compare_exchange_strong(
++                       curr, reinterpret_cast<void*>(kClosureNotReady),
++                       std::memory_order_acq_rel, std::memory_order_acquire)) {
+           // Full cas: acquire pairs with this cas' release in the event of a
+           // spurious set_ready; release pairs with this or the acquire in
+           // notify_on (or set_shutdown)
+diff --git a/src/core/lib/event_engine/posix_engine/lockfree_event.h b/src/core/lib/event_engine/posix_engine/lockfree_event.h
+index 36b7a0796b..5ea4be6433 100644
+--- a/src/core/lib/event_engine/posix_engine/lockfree_event.h
++++ b/src/core/lib/event_engine/posix_engine/lockfree_event.h
+@@ -41,7 +41,9 @@ class LockfreeEvent {
+ 
+   // Returns true if fd has been shutdown, false otherwise.
+   bool IsShutdown() const {
+-    return (state_.load(std::memory_order_relaxed) & kShutdownBit) != 0;
++    return (reinterpret_cast<uintptr_t>(
++                state_.load(std::memory_order_relaxed)) &
++            kShutdownBit) != 0;
+   }
+ 
+   // Schedules \a closure when the event is received (see SetReady()) or the
+@@ -61,7 +63,7 @@ class LockfreeEvent {
+  private:
+   enum State { kClosureNotReady = 0, kClosureReady = 2, kShutdownBit = 1 };
+ 
+-  std::atomic<intptr_t> state_;
++  std::atomic<void*> state_;
+   Scheduler* scheduler_;
+ };
+ 
+diff --git a/src/core/lib/event_engine/posix_engine/posix_engine.cc b/src/core/lib/event_engine/posix_engine/posix_engine.cc
+index dc23d0b999..a1031be258 100644
+--- a/src/core/lib/event_engine/posix_engine/posix_engine.cc
++++ b/src/core/lib/event_engine/posix_engine/posix_engine.cc
+@@ -664,8 +664,9 @@ EventEngine::TaskHandle PosixEventEngine::RunAfterInternal(
+   auto* cd = new ClosureData;
+   cd->cb = std::move(cb);
+   cd->engine = this;
+-  EventEngine::TaskHandle handle{reinterpret_cast<intptr_t>(cd),
+-                                 aba_token_.fetch_add(1)};
++  EventEngine::TaskHandle handle{
++      reinterpret_cast<void*>(cd),
++      reinterpret_cast<void*>(aba_token_.fetch_add(1))};
+   grpc_core::MutexLock lock(&mu_);
+   known_handles_.insert(handle);
+   cd->handle = handle;
+diff --git a/src/core/lib/event_engine/utils.h b/src/core/lib/event_engine/utils.h
+index e3b1b14352..e9c4db93b8 100644
+--- a/src/core/lib/event_engine/utils.h
++++ b/src/core/lib/event_engine/utils.h
+@@ -32,7 +32,8 @@ std::string HandleToStringInternal(uintptr_t a, uintptr_t b);
+ // Returns a string representation of the EventEngine::*Handle types
+ template <typename Handle>
+ std::string HandleToString(const Handle& handle) {
+-  return HandleToStringInternal(handle.keys[0], handle.keys[1]);
++  return HandleToStringInternal((intptr_t)handle.keys[0],
++                                (intptr_t)handle.keys[1]);
+ }
+ 
+ grpc_core::Timestamp ToTimestamp(grpc_core::Timestamp now,
+diff --git a/src/core/lib/iomgr/call_combiner.cc b/src/core/lib/iomgr/call_combiner.cc
+index 8459f41515..46ad94bc5d 100644
+--- a/src/core/lib/iomgr/call_combiner.cc
++++ b/src/core/lib/iomgr/call_combiner.cc
+@@ -35,8 +35,8 @@ namespace {
+ constexpr intptr_t kErrorBit = 1;
+ 
+ grpc_error_handle DecodeCancelStateError(gpr_atm cancel_state) {
+-  if (cancel_state & kErrorBit) {
+-    return internal::StatusGetFromHeapPtr(cancel_state & ~kErrorBit);
++  if (reinterpret_cast<uintptr_t>(cancel_state) & kErrorBit) {
++    return internal::StatusGetFromHeapPtr(zandptr(cancel_state, ~kErrorBit));
+   }
+   return absl::OkStatus();
+ }
+@@ -53,8 +53,8 @@ CallCombiner::CallCombiner() {
+ }
+ 
+ CallCombiner::~CallCombiner() {
+-  if (cancel_state_ & kErrorBit) {
+-    internal::StatusFreeHeapPtr(cancel_state_ & ~kErrorBit);
++  if (reinterpret_cast<uintptr_t>(cancel_state_) & kErrorBit) {
++    internal::StatusFreeHeapPtr(zandptr(cancel_state_, ~kErrorBit));
+   }
+ }
+ 
+@@ -206,8 +206,8 @@ void CallCombiner::SetNotifyOnCancel(grpc_closure* closure) {
+ }
+ 
+ void CallCombiner::Cancel(grpc_error_handle error) {
+-  intptr_t status_ptr = internal::StatusAllocHeapPtr(error);
+-  gpr_atm new_state = kErrorBit | status_ptr;
++  void* status_ptr = internal::StatusAllocHeapPtr(error);
++  gpr_atm new_state = zorptr(status_ptr, kErrorBit);
+   while (true) {
+     gpr_atm original_state = gpr_atm_acq_load(&cancel_state_);
+     grpc_error_handle original_error = DecodeCancelStateError(original_state);
+diff --git a/src/core/lib/iomgr/closure.h b/src/core/lib/iomgr/closure.h
+index e8f7a0b781..9820c88af8 100644
+--- a/src/core/lib/iomgr/closure.h
++++ b/src/core/lib/iomgr/closure.h
+@@ -69,7 +69,7 @@ struct grpc_closure {
+ 
+   /// Once queued, the result of the closure. Before then: scratch space
+   union {
+-    uintptr_t error;
++    void* error;
+     uintptr_t scratch;
+   } error_data;
+ 
+diff --git a/src/core/lib/iomgr/combiner.cc b/src/core/lib/iomgr/combiner.cc
+index fd87dc3f92..848a6d52ae 100644
+--- a/src/core/lib/iomgr/combiner.cc
++++ b/src/core/lib/iomgr/combiner.cc
+@@ -23,6 +23,7 @@
+ #include <grpc/support/port_platform.h>
+ #include <inttypes.h>
+ #include <string.h>
++#include <atomic>
+ 
+ #include "absl/log/check.h"
+ #include "absl/log/log.h"
+@@ -46,7 +47,7 @@ grpc_core::Combiner* grpc_combiner_create(
+   grpc_core::Combiner* lock = new grpc_core::Combiner();
+   lock->event_engine = event_engine;
+   gpr_ref_init(&lock->refs, 1);
+-  gpr_atm_no_barrier_store(&lock->state, STATE_UNORPHANED);
++  lock->state = STATE_UNORPHANED;
+   grpc_closure_list_init(&lock->final_list);
+   GRPC_TRACE_LOG(combiner, INFO) << "C:" << lock << " create";
+   return lock;
+@@ -54,12 +55,13 @@ grpc_core::Combiner* grpc_combiner_create(
+ 
+ static void really_destroy(grpc_core::Combiner* lock) {
+   GRPC_TRACE_LOG(combiner, INFO) << "C:" << lock << " really_destroy";
+-  CHECK_EQ(gpr_atm_no_barrier_load(&lock->state), 0);
++  CHECK_EQ(lock->state, 0);
+   delete lock;
+ }
+ 
+ static void start_destroy(grpc_core::Combiner* lock) {
+-  gpr_atm old_state = gpr_atm_full_fetch_add(&lock->state, -STATE_UNORPHANED);
++  uintptr_t old_state =
++      lock->state.fetch_add(-STATE_UNORPHANED, std::memory_order_acq_rel);
+   GRPC_TRACE_LOG(combiner, INFO)
+       << "C:" << lock << " really_destroy old_state=" << old_state;
+   if (old_state == 1) {
+@@ -116,7 +118,8 @@ static void push_first_on_exec_ctx(grpc_core::Combiner* lock) {
+ 
+ static void combiner_exec(grpc_core::Combiner* lock, grpc_closure* cl,
+                           grpc_error_handle error) {
+-  gpr_atm last = gpr_atm_full_fetch_add(&lock->state, STATE_ELEM_COUNT_LOW_BIT);
++  uintptr_t last = lock->state.fetch_add(STATE_ELEM_COUNT_LOW_BIT,
++                                         std::memory_order_acq_rel);
+   GRPC_TRACE_LOG(combiner, INFO)
+       << "C:" << lock << " grpc_combiner_execute c=" << cl << " last=" << last;
+   if (last == 1) {
+@@ -196,7 +199,7 @@ bool grpc_combiner_continue_exec_ctx() {
+   if (!lock->time_to_execute_final_list ||
+       // peek to see if something new has shown up, and execute that with
+       // priority
+-      (gpr_atm_acq_load(&lock->state) >> 1) > 1) {
++      (lock->state.load(std::memory_order_acquire) >> 1) > 1) {
+     grpc_core::MultiProducerSingleConsumerQueue::Node* n = lock->queue.Pop();
+     GRPC_TRACE_LOG(combiner, INFO)
+         << "C:" << lock << " maybe_finish_one n=" << n;
+@@ -237,8 +240,8 @@ bool grpc_combiner_continue_exec_ctx() {
+ 
+   move_next();
+   lock->time_to_execute_final_list = false;
+-  gpr_atm old_state =
+-      gpr_atm_full_fetch_add(&lock->state, -STATE_ELEM_COUNT_LOW_BIT);
++  uintptr_t old_state = lock->state.fetch_add(-STATE_ELEM_COUNT_LOW_BIT,
++                                              std::memory_order_acq_rel);
+   GRPC_TRACE_LOG(combiner, INFO)
+       << "C:" << lock << " finish old_state=" << old_state;
+ // Define a macro to ease readability of the following switch statement.
+@@ -293,7 +296,7 @@ static void combiner_finally_exec(grpc_core::Combiner* lock,
+   }
+ 
+   if (grpc_closure_list_empty(lock->final_list)) {
+-    gpr_atm_full_fetch_add(&lock->state, STATE_ELEM_COUNT_LOW_BIT);
++    lock->state.fetch_add(STATE_ELEM_COUNT_LOW_BIT, std::memory_order_acq_rel);
+   }
+   grpc_closure_list_append(&lock->final_list, closure, error);
+ }
+diff --git a/src/core/lib/iomgr/combiner.h b/src/core/lib/iomgr/combiner.h
+index f022114c79..b6e9cb2455 100644
+--- a/src/core/lib/iomgr/combiner.h
++++ b/src/core/lib/iomgr/combiner.h
+@@ -46,7 +46,7 @@ class Combiner {
+   // state is:
+   // lower bit - zero if orphaned (STATE_UNORPHANED)
+   // other bits - number of items queued on the lock (STATE_ELEM_COUNT_LOW_BIT)
+-  gpr_atm state;
++  std::atomic<uintptr_t> state;
+   bool time_to_execute_final_list = false;
+   grpc_closure_list final_list;
+   // TODO(ctiller): delete this when the combiner_offload_to_event_engine
+diff --git a/src/core/lib/iomgr/ev_epoll1_linux.cc b/src/core/lib/iomgr/ev_epoll1_linux.cc
+index 88bb855e4c..9c4e1d50b1 100644
+--- a/src/core/lib/iomgr/ev_epoll1_linux.cc
++++ b/src/core/lib/iomgr/ev_epoll1_linux.cc
+@@ -678,8 +678,9 @@ static int poll_deadline_to_millis_timeout(grpc_core::Timestamp millis) {
+ static grpc_error_handle process_epoll_events(grpc_pollset* /*pollset*/) {
+   static const char* err_desc = "process_events";
+   grpc_error_handle error;
+-  long num_events = gpr_atm_acq_load(&g_epoll_set.num_events);
+-  long cursor = gpr_atm_acq_load(&g_epoll_set.cursor);
++  long num_events =
++      reinterpret_cast<long>(gpr_atm_acq_load(&g_epoll_set.num_events));
++  long cursor = reinterpret_cast<long>(gpr_atm_acq_load(&g_epoll_set.cursor));
+   for (int idx = 0;
+        (idx < MAX_EPOLL_EVENTS_HANDLED_PER_ITERATION) && cursor != num_events;
+        idx++) {
+diff --git a/src/core/lib/iomgr/ev_poll_posix.cc b/src/core/lib/iomgr/ev_poll_posix.cc
+index 38055a2079..40923bb0d1 100644
+--- a/src/core/lib/iomgr/ev_poll_posix.cc
++++ b/src/core/lib/iomgr/ev_poll_posix.cc
+@@ -364,7 +364,7 @@ static void unref_by(grpc_fd* fd, int n, const char* reason, const char* file,
+ #else
+ static void unref_by(grpc_fd* fd, int n) {
+ #endif
+-  gpr_atm old = gpr_atm_full_fetch_add(&fd->refst, -n);
++  uintptr_t old = gpr_atm_full_fetch_add(&fd->refst, -n);
+   if (old == n) {
+     gpr_mu_destroy(&fd->mu);
+     grpc_iomgr_unregister_object(&fd->iomgr_object);
+@@ -417,7 +417,7 @@ static grpc_fd* fd_create(int fd, const char* name, bool track_err) {
+ }
+ 
+ static bool fd_is_orphaned(grpc_fd* fd) {
+-  return (gpr_atm_acq_load(&fd->refst) & 1) == 0;
++  return (reinterpret_cast<uintptr_t>(gpr_atm_acq_load(&fd->refst)) & 1) == 0;
+ }
+ 
+ static grpc_error_handle pollset_kick_locked(grpc_fd_watcher* watcher) {
+@@ -1017,7 +1017,8 @@ static grpc_error_handle pollset_work(grpc_pollset* pollset,
+       pfds[0].revents = 0;
+       for (i = 0; i < pollset->fd_count; i++) {
+         if (fd_is_orphaned(pollset->fds[i]) ||
+-            gpr_atm_no_barrier_load(&pollset->fds[i]->pollhup) == 1) {
++            gpr_atm_no_barrier_load(&pollset->fds[i]->pollhup) ==
++                reinterpret_cast<void*>(1)) {
+           GRPC_FD_UNREF(pollset->fds[i], "multipoller");
+         } else {
+           pollset->fds[fd_count++] = pollset->fds[i];
+diff --git a/src/core/lib/iomgr/lockfree_event.cc b/src/core/lib/iomgr/lockfree_event.cc
+index 42023ef461..f6784ca20c 100644
+--- a/src/core/lib/iomgr/lockfree_event.cc
++++ b/src/core/lib/iomgr/lockfree_event.cc
+@@ -75,16 +75,18 @@ void LockfreeEvent::DestroyEvent() {
+   gpr_atm curr;
+   do {
+     curr = gpr_atm_no_barrier_load(&state_);
+-    if (curr & kShutdownBit) {
+-      internal::StatusFreeHeapPtr(curr & ~kShutdownBit);
++    if (reinterpret_cast<uintptr_t>(curr) & kShutdownBit) {
++      internal::StatusFreeHeapPtr(zandptr(curr, ~kShutdownBit));
+     } else {
+-      CHECK(curr == kClosureNotReady || curr == kClosureReady);
++      CHECK(reinterpret_cast<uintptr_t>(curr) == kClosureNotReady ||
++            reinterpret_cast<uintptr_t>(curr) == kClosureReady);
+     }
+     // we CAS in a shutdown, no error value here. If this event is interacted
+     // with post-deletion (see the note in the constructor) we want the bit
+     // pattern to prevent error retention in a deleted object
+-  } while (!gpr_atm_no_barrier_cas(&state_, curr,
+-                                   kShutdownBit /* shutdown, no error */));
++  } while (!gpr_atm_no_barrier_cas(
++      &state_, curr,
++      reinterpret_cast<void*>(kShutdownBit) /* shutdown, no error */));
+ }
+ 
+ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
+@@ -96,7 +98,7 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
+     gpr_atm curr = gpr_atm_acq_load(&state_);
+     GRPC_TRACE_VLOG(polling, 2) << "LockfreeEvent::NotifyOn: " << this
+                                 << " curr=" << curr << " closure=" << closure;
+-    switch (curr) {
++    switch (reinterpret_cast<uintptr_t>(curr)) {
+       case kClosureNotReady: {
+         // kClosureNotReady -> <closure>.
+ 
+@@ -105,7 +107,8 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
+ 
+         // The release itself pairs with the acquire half of a set_ready full
+         // barrier.
+-        if (gpr_atm_rel_cas(&state_, kClosureNotReady,
++        if (gpr_atm_rel_cas(&state_,
++                            reinterpret_cast<void*>(kClosureNotReady),
+                             reinterpret_cast<gpr_atm>(closure))) {
+           return;  // Successful. Return
+         }
+@@ -122,7 +125,9 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
+         // kClosureNotReady; set_ready and set_shutdown do not schedule any
+         // closure when transitioning out of CLOSURE_NO_READY state (i.e there
+         // is no other code that needs to 'happen-after' this)
+-        if (gpr_atm_no_barrier_cas(&state_, kClosureReady, kClosureNotReady)) {
++        if (gpr_atm_no_barrier_cas(&state_,
++                                   reinterpret_cast<void*>(kClosureReady),
++                                   reinterpret_cast<void*>(kClosureNotReady))) {
+           ExecCtx::Run(DEBUG_LOCATION, closure, absl::OkStatus());
+           return;  // Successful. Return
+         }
+@@ -134,9 +139,9 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
+         // 'curr' is either a closure or the fd is shutdown(in which case 'curr'
+         // contains a pointer to the shutdown-error). If the fd is shutdown,
+         // schedule the closure with the shutdown error
+-        if ((curr & kShutdownBit) > 0) {
++        if ((reinterpret_cast<uintptr_t>(curr) & kShutdownBit) > 0) {
+           grpc_error_handle shutdown_err =
+-              internal::StatusGetFromHeapPtr(curr & ~kShutdownBit);
++              internal::StatusGetFromHeapPtr(zandptr(curr, ~kShutdownBit));
+           ExecCtx::Run(
+               DEBUG_LOCATION, closure,
+               GRPC_ERROR_CREATE_REFERENCING("FD Shutdown", &shutdown_err, 1));
+@@ -155,15 +160,15 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
+ }
+ 
+ bool LockfreeEvent::SetShutdown(grpc_error_handle shutdown_error) {
+-  intptr_t status_ptr = internal::StatusAllocHeapPtr(shutdown_error);
+-  gpr_atm new_state = status_ptr | kShutdownBit;
++  void* status_ptr = internal::StatusAllocHeapPtr(shutdown_error);
++  gpr_atm new_state = zorptr(status_ptr, kShutdownBit);
+ 
+   while (true) {
+     gpr_atm curr = gpr_atm_no_barrier_load(&state_);
+     GRPC_TRACE_VLOG(polling, 2)
+         << "LockfreeEvent::SetShutdown: " << &state_ << " curr=" << curr
+         << " err=" << StatusToString(shutdown_error);
+-    switch (curr) {
++    switch (reinterpret_cast<uintptr_t>(curr)) {
+       case kClosureReady:
+       case kClosureNotReady:
+         // Need a full barrier here so that the initial load in notify_on
+@@ -177,7 +182,7 @@ bool LockfreeEvent::SetShutdown(grpc_error_handle shutdown_error) {
+         // 'curr' is either a closure or the fd is already shutdown
+ 
+         // If fd is already shutdown, we are done
+-        if ((curr & kShutdownBit) > 0) {
++        if ((reinterpret_cast<uintptr_t>(curr) & kShutdownBit) > 0) {
+           internal::StatusFreeHeapPtr(status_ptr);
+           return false;
+         }
+@@ -211,7 +216,7 @@ void LockfreeEvent::SetReady() {
+     GRPC_TRACE_VLOG(polling, 2)
+         << "LockfreeEvent::SetReady: " << &state_ << " curr=" << curr;
+ 
+-    switch (curr) {
++    switch (reinterpret_cast<uintptr_t>(curr)) {
+       case kClosureReady: {
+         // Already ready. We are done here
+         return;
+@@ -220,7 +225,9 @@ void LockfreeEvent::SetReady() {
+       case kClosureNotReady: {
+         // No barrier required as we're transitioning to a state that does not
+         // involve a closure
+-        if (gpr_atm_no_barrier_cas(&state_, kClosureNotReady, kClosureReady)) {
++        if (gpr_atm_no_barrier_cas(&state_,
++                                   reinterpret_cast<void*>(kClosureNotReady),
++                                   reinterpret_cast<void*>(kClosureReady))) {
+           return;  // early out
+         }
+         break;  // retry
+@@ -228,14 +235,15 @@ void LockfreeEvent::SetReady() {
+ 
+       default: {
+         // 'curr' is either a closure or the fd is shutdown
+-        if ((curr & kShutdownBit) > 0) {
++        if ((reinterpret_cast<uintptr_t>(curr) & kShutdownBit) > 0) {
+           // The fd is shutdown. Do nothing
+           return;
+         }
+         // Full cas: acquire pairs with this cas' release in the event of a
+         // spurious set_ready; release pairs with this or the acquire in
+         // notify_on (or set_shutdown)
+-        else if (gpr_atm_full_cas(&state_, curr, kClosureNotReady)) {
++        else if (gpr_atm_full_cas(&state_, curr,
++                                  reinterpret_cast<void*>(kClosureNotReady))) {
+           ExecCtx::Run(DEBUG_LOCATION, reinterpret_cast<grpc_closure*>(curr),
+                        absl::OkStatus());
+           return;
+diff --git a/src/core/lib/iomgr/lockfree_event.h b/src/core/lib/iomgr/lockfree_event.h
+index eefca2831c..12dea9f131 100644
+--- a/src/core/lib/iomgr/lockfree_event.h
++++ b/src/core/lib/iomgr/lockfree_event.h
+@@ -43,7 +43,8 @@ class LockfreeEvent {
+ 
+   // Returns true if fd has been shutdown, false otherwise.
+   bool IsShutdown() const {
+-    return (gpr_atm_no_barrier_load(&state_) & kShutdownBit) != 0;
++    return (reinterpret_cast<uintptr_t>(gpr_atm_no_barrier_load(&state_)) &
++            kShutdownBit) != 0;
+   }
+ 
+   // Schedules \a closure when the event is received (see SetReady()) or the
+diff --git a/src/core/lib/iomgr/tcp_server_posix.cc b/src/core/lib/iomgr/tcp_server_posix.cc
+index 5d719390b6..cff7643b02 100644
+--- a/src/core/lib/iomgr/tcp_server_posix.cc
++++ b/src/core/lib/iomgr/tcp_server_posix.cc
+@@ -230,7 +230,7 @@ static grpc_error_handle CreateEventEngineListener(
+     listener = engine->CreateListener(
+         std::move(accept_cb),
+         [s, ee = keeper, shutdown_complete](absl::Status status) {
+-          CHECK_EQ(gpr_atm_no_barrier_load(&s->refs.count), 0);
++          CHECK_EQ(gpr_atm_no_barrier_load(&s->refs.count), nullptr);
+           grpc_event_engine::experimental::RunEventEngineClosure(
+               shutdown_complete, absl_status_to_grpc_error(status));
+           finish_shutdown(s);
+@@ -392,7 +392,9 @@ static void on_read(void* arg, grpc_error_handle err) {
+       if (errno == EMFILE) {
+         LOG_EVERY_N_SEC(ERROR, 1) << "File descriptor limit reached. Retrying.";
+         grpc_fd_notify_on_read(sp->emfd, &sp->read_closure);
+-        if (gpr_atm_full_xchg(&sp->retry_timer_armed, true)) return;
++        if (gpr_atm_full_xchg(&sp->retry_timer_armed,
++                              reinterpret_cast<void*>(true)))
++          return;
+         grpc_timer_init(&sp->retry_timer,
+                         grpc_core::Timestamp::Now() + kRetryAcceptWaitTime,
+                         &sp->retry_closure);
+diff --git a/src/core/lib/iomgr/timer_generic.cc b/src/core/lib/iomgr/timer_generic.cc
+index 19f9e67f22..95087d87a5 100644
+--- a/src/core/lib/iomgr/timer_generic.cc
++++ b/src/core/lib/iomgr/timer_generic.cc
+@@ -549,7 +549,8 @@ static grpc_timer_check_result run_some_expired_timers(
+   // safe since we know that both are pointer types and 64-bit wide
+   grpc_core::Timestamp min_timer =
+       grpc_core::Timestamp::FromMillisecondsAfterProcessEpoch(
+-          gpr_atm_no_barrier_load((gpr_atm*)(&g_shared_mutables.min_timer)));
++          reinterpret_cast<uintptr_t>(gpr_atm_no_barrier_load(
++              (gpr_atm*)(&g_shared_mutables.min_timer))));
+ #else
+   // On 32-bit systems, gpr_atm_no_barrier_load does not work on 64-bit types
+   // (like grpc_core::Timestamp). So all reads and writes to
+@@ -666,8 +667,8 @@ static grpc_timer_check_result timer_check(grpc_core::Timestamp* next) {
+             << " tls_min=" << min_timer.milliseconds_after_process_epoch()
+             << " glob_min="
+             << grpc_core::Timestamp::FromMillisecondsAfterProcessEpoch(
+-                   gpr_atm_no_barrier_load(
+-                       (gpr_atm*)(&g_shared_mutables.min_timer)))
++                   reinterpret_cast<uintptr_t>(gpr_atm_no_barrier_load(
++                       (gpr_atm*)(&g_shared_mutables.min_timer))))
+                    .milliseconds_after_process_epoch();
+ #else
+     VLOG(2) << "TIMER CHECK BEGIN: now="
+diff --git a/src/core/lib/surface/completion_queue.cc b/src/core/lib/surface/completion_queue.cc
+index 5e9b82871e..99886f570b 100644
+--- a/src/core/lib/surface/completion_queue.cc
++++ b/src/core/lib/surface/completion_queue.cc
+@@ -337,11 +337,11 @@ struct cq_next_data {
+ struct cq_pluck_data {
+   cq_pluck_data() {
+     completed_tail = &completed_head;
+-    completed_head.next = reinterpret_cast<uintptr_t>(completed_tail);
++    completed_head.next = completed_tail;
+   }
+ 
+   ~cq_pluck_data() {
+-    CHECK(completed_head.next == reinterpret_cast<uintptr_t>(&completed_head));
++    CHECK(completed_head.next == &completed_head);
+ #ifndef NDEBUG
+     if (pending_events.load(std::memory_order_acquire) != 0) {
+       LOG(ERROR) << "Destroying CQ without draining it fully.";
+@@ -525,7 +525,7 @@ int grpc_completion_queue_thread_local_cache_flush(grpc_completion_queue* cq,
+   if (storage != nullptr && g_cached_cq == cq) {
+     *tag = storage->tag;
+     grpc_core::ExecCtx exec_ctx;
+-    *ok = (storage->next & uintptr_t{1}) == 1;
++    *ok = (reinterpret_cast<uintptr_t>(storage->next) & uintptr_t{1}) == 1;
+     storage->done(storage->done_arg, storage);
+     ret = 1;
+     cq_next_data* cqd = static_cast<cq_next_data*> DATA_FROM_CQ(cq);
+@@ -772,7 +772,7 @@ static void cq_end_op_for_next(
+   storage->tag = tag;
+   storage->done = done;
+   storage->done_arg = done_arg;
+-  storage->next = static_cast<uintptr_t>(is_success);
++  storage->next = reinterpret_cast<void*>(is_success);
+ 
+   cq_check_tag(cq, tag, true);  // Used in debug builds only
+ 
+@@ -843,16 +843,15 @@ static void cq_end_op_for_pluck(
+   storage->tag = tag;
+   storage->done = done;
+   storage->done_arg = done_arg;
+-  storage->next = reinterpret_cast<uintptr_t>(&cqd->completed_head) |
+-                  static_cast<uintptr_t>(is_success);
++  storage->next = zorptr(&cqd->completed_head, is_success);
+ 
+   gpr_mu_lock(cq->mu);
+   cq_check_tag(cq, tag, false);  // Used in debug builds only
+ 
+   // Add to the list of completions
+   cqd->things_queued_ever.fetch_add(1, std::memory_order_relaxed);
+-  cqd->completed_tail->next =
+-      reinterpret_cast<uintptr_t>(storage) | (1u & cqd->completed_tail->next);
++  cqd->completed_tail->next = zorptr(
++      storage, (1u & reinterpret_cast<uintptr_t>(cqd->completed_tail->next)));
+   cqd->completed_tail = storage;
+ 
+   if (cqd->pending_events.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+@@ -947,9 +946,9 @@ class ExecCtxNext : public grpc_core::ExecCtx {
+         cqd->things_queued_ever.load(std::memory_order_relaxed);
+ 
+     if (current_last_seen_things_queued_ever !=
+-        a->last_seen_things_queued_ever) {
+-      a->last_seen_things_queued_ever =
+-          cqd->things_queued_ever.load(std::memory_order_relaxed);
++        reinterpret_cast<intptr_t>(a->last_seen_things_queued_ever)) {
++      a->last_seen_things_queued_ever = reinterpret_cast<void*>(
++          cqd->things_queued_ever.load(std::memory_order_relaxed));
+ 
+       // Pop a cq_completion from the queue. Returns NULL if the queue is empty
+       // might return NULL in some cases even if the queue is not empty; but
+@@ -1004,7 +1003,8 @@ static grpc_event cq_next(grpc_completion_queue* cq, gpr_timespec deadline,
+   grpc_core::Timestamp deadline_millis =
+       grpc_core::Timestamp::FromTimespecRoundUp(deadline);
+   cq_is_finished_arg is_finished_arg = {
+-      cqd->things_queued_ever.load(std::memory_order_relaxed),
++      reinterpret_cast<void*>(
++          cqd->things_queued_ever.load(std::memory_order_relaxed)),
+       cq,
+       deadline_millis,
+       nullptr,
+@@ -1018,7 +1018,7 @@ static grpc_event cq_next(grpc_completion_queue* cq, gpr_timespec deadline,
+       grpc_cq_completion* c = is_finished_arg.stolen_completion;
+       is_finished_arg.stolen_completion = nullptr;
+       ret.type = GRPC_OP_COMPLETE;
+-      ret.success = c->next & 1u;
++      ret.success = reinterpret_cast<uintptr_t>(c->next) & 1u;
+       ret.tag = c->tag;
+       c->done(c->done_arg, c);
+       break;
+@@ -1028,7 +1028,7 @@ static grpc_event cq_next(grpc_completion_queue* cq, gpr_timespec deadline,
+ 
+     if (c != nullptr) {
+       ret.type = GRPC_OP_COMPLETE;
+-      ret.success = c->next & 1u;
++      ret.success = reinterpret_cast<uintptr_t>(c->next) & 1u;
+       ret.tag = c->tag;
+       c->done(c->done_arg, c);
+       break;
+@@ -1191,19 +1191,21 @@ class ExecCtxPluck : public grpc_core::ExecCtx {
+     cq_pluck_data* cqd = static_cast<cq_pluck_data*> DATA_FROM_CQ(cq);
+ 
+     CHECK_EQ(a->stolen_completion, nullptr);
+-    gpr_atm current_last_seen_things_queued_ever =
+-        cqd->things_queued_ever.load(std::memory_order_relaxed);
++    gpr_atm current_last_seen_things_queued_ever = reinterpret_cast<void*>(
++        cqd->things_queued_ever.load(std::memory_order_relaxed));
+     if (current_last_seen_things_queued_ever !=
+-        a->last_seen_things_queued_ever) {
++        reinterpret_cast<void*>(a->last_seen_things_queued_ever)) {
+       gpr_mu_lock(cq->mu);
+-      a->last_seen_things_queued_ever =
+-          cqd->things_queued_ever.load(std::memory_order_relaxed);
++      a->last_seen_things_queued_ever = reinterpret_cast<void*>(
++          cqd->things_queued_ever.load(std::memory_order_relaxed));
+       grpc_cq_completion* c;
+       grpc_cq_completion* prev = &cqd->completed_head;
+-      while ((c = reinterpret_cast<grpc_cq_completion*>(
+-                  prev->next & ~uintptr_t{1})) != &cqd->completed_head) {
++      while ((c = reinterpret_cast<grpc_cq_completion*>(zandptr(
++                  prev->next, ~uintptr_t{1}))) != &cqd->completed_head) {
+         if (c->tag == a->tag) {
+-          prev->next = (prev->next & uintptr_t{1}) | (c->next & ~uintptr_t{1});
++          prev->next =
++              zorptr(zandptr(c->next, ~uintptr_t{1}),
++                     reinterpret_cast<uintptr_t>(prev->next) & uintptr_t{1});
+           if (c == cqd->completed_tail) {
+             cqd->completed_tail = prev;
+           }
+@@ -1247,7 +1249,7 @@ static grpc_event cq_pluck(grpc_completion_queue* cq, void* tag,
+   grpc_core::Timestamp deadline_millis =
+       grpc_core::Timestamp::FromTimespecRoundUp(deadline);
+   cq_is_finished_arg is_finished_arg = {
+-      cqd->things_queued_ever.load(std::memory_order_relaxed),
++      reinterpret_cast<void*>(cqd->things_queued_ever.load(std::memory_order_relaxed)),
+       cq,
+       deadline_millis,
+       nullptr,
+@@ -1260,22 +1262,24 @@ static grpc_event cq_pluck(grpc_completion_queue* cq, void* tag,
+       c = is_finished_arg.stolen_completion;
+       is_finished_arg.stolen_completion = nullptr;
+       ret.type = GRPC_OP_COMPLETE;
+-      ret.success = c->next & 1u;
++      ret.success = reinterpret_cast<uintptr_t>(c->next) & 1u;
+       ret.tag = c->tag;
+       c->done(c->done_arg, c);
+       break;
+     }
+     prev = &cqd->completed_head;
+     while ((c = reinterpret_cast<grpc_cq_completion*>(
+-                prev->next & ~uintptr_t{1})) != &cqd->completed_head) {
++                zandptr(prev->next, ~uintptr_t{1}))) != &cqd->completed_head) {
+       if (GPR_LIKELY(c->tag == tag)) {
+-        prev->next = (prev->next & uintptr_t{1}) | (c->next & ~uintptr_t{1});
++        prev->next =
++            zorptr(zandptr(c->next, ~uintptr_t{1}),
++                   reinterpret_cast<uintptr_t>(prev->next) & uintptr_t{1});
+         if (c == cqd->completed_tail) {
+           cqd->completed_tail = prev;
+         }
+         gpr_mu_unlock(cq->mu);
+         ret.type = GRPC_OP_COMPLETE;
+-        ret.success = c->next & 1u;
++        ret.success = reinterpret_cast<uintptr_t>(c->next) & 1u;
+         ret.tag = c->tag;
+         c->done(c->done_arg, c);
+         goto done;
+diff --git a/src/core/lib/surface/completion_queue.h b/src/core/lib/surface/completion_queue.h
+index d99c7a248c..4b78260e43 100644
+--- a/src/core/lib/surface/completion_queue.h
++++ b/src/core/lib/surface/completion_queue.h
+@@ -42,7 +42,7 @@ typedef struct grpc_cq_completion {
+   void (*done)(void* done_arg, struct grpc_cq_completion* c);
+   void* done_arg;
+   /// next pointer; low bit is used to indicate success or not
+-  uintptr_t next;
++  void* next;
+ } grpc_cq_completion;
+ 
+ #ifndef NDEBUG
+diff --git a/src/core/lib/surface/filter_stack_call.cc b/src/core/lib/surface/filter_stack_call.cc
+index 683e5c820b..9dda0b4121 100644
+--- a/src/core/lib/surface/filter_stack_call.cc
++++ b/src/core/lib/surface/filter_stack_call.cc
+@@ -331,7 +331,7 @@ static void done_termination(void* arg, grpc_error_handle /*error*/) {
+ }
+ 
+ void FilterStackCall::CancelWithError(grpc_error_handle error) {
+-  if (!gpr_atm_rel_cas(&cancelled_with_error_, 0, 1)) {
++  if (!gpr_atm_rel_cas(&cancelled_with_error_, 0, reinterpret_cast<void*>(1))) {
+     return;
+   }
+   GRPC_TRACE_LOG(call_error, INFO)
+@@ -662,7 +662,7 @@ void FilterStackCall::BatchControl::ReceivingStreamReady(
+   // object with rel_cas, and will not use it after the cas. Its corresponding
+   // acq_load is in receiving_initial_metadata_ready()
+   if (!error.ok() || !call->receiving_slice_buffer_.has_value() ||
+-      !gpr_atm_rel_cas(&call->recv_state_, kRecvNone,
++      !gpr_atm_rel_cas(&call->recv_state_, reinterpret_cast<void*>(kRecvNone),
+                        reinterpret_cast<gpr_atm>(this))) {
+     ProcessDataAfterMetadata();
+   }
+@@ -693,15 +693,16 @@ void FilterStackCall::BatchControl::ReceivingInitialMetadataReady(
+   while (true) {
+     gpr_atm rsr_bctlp = gpr_atm_acq_load(&call->recv_state_);
+     // Should only receive initial metadata once
+-    CHECK_NE(rsr_bctlp, 1);
++    CHECK_NE(rsr_bctlp, reinterpret_cast<void*>(1));
+     if (rsr_bctlp == 0) {
+       // We haven't seen initial metadata and messages before, thus initial
+       // metadata is received first.
+       // no_barrier_cas is used, as this function won't access the batch_control
+       // object saved by receiving_stream_ready() if the initial metadata is
+       // received first.
+-      if (gpr_atm_no_barrier_cas(&call->recv_state_, kRecvNone,
+-                                 kRecvInitialMetadataFirst)) {
++      if (gpr_atm_no_barrier_cas(
++              &call->recv_state_, reinterpret_cast<void*>(kRecvNone),
++              reinterpret_cast<void*>(kRecvInitialMetadataFirst))) {
+         break;
+       }
+     } else {
+diff --git a/src/core/lib/surface/filter_stack_call.h b/src/core/lib/surface/filter_stack_call.h
+index e77359d6c5..fa5018d915 100644
+--- a/src/core/lib/surface/filter_stack_call.h
++++ b/src/core/lib/surface/filter_stack_call.h
+@@ -154,8 +154,8 @@ class FilterStackCall final : public Call {
+         : promise_detail::Context<Arena>(call->arena()) {}
+   };
+ 
+-  static constexpr gpr_atm kRecvNone = 0;
+-  static constexpr gpr_atm kRecvInitialMetadataFirst = 1;
++  static constexpr uintptr_t kRecvNone = 0;
++  static constexpr uintptr_t kRecvInitialMetadataFirst = 1;
+ 
+   enum class PendingOp {
+     kRecvMessage,
+diff --git a/src/core/load_balancing/grpclb/grpclb_client_stats.cc b/src/core/load_balancing/grpclb/grpclb_client_stats.cc
+index 2f9f0a9842..cfa15e4256 100644
+--- a/src/core/load_balancing/grpclb/grpclb_client_stats.cc
++++ b/src/core/load_balancing/grpclb/grpclb_client_stats.cc
+@@ -65,7 +65,7 @@ void GrpcLbClientStats::AddCallDropped(const char* token) {
+ namespace {
+ 
+ void AtomicGetAndResetCounter(int64_t* value, gpr_atm* counter) {
+-  *value = static_cast<int64_t>(gpr_atm_full_xchg(counter, (gpr_atm)0));
++  *value = reinterpret_cast<int64_t>(gpr_atm_full_xchg(counter, (gpr_atm)0));
+ }
+ 
+ }  // namespace
+diff --git a/src/core/util/fork.cc b/src/core/util/fork.cc
+index 8294603602..246e40355b 100644
+--- a/src/core/util/fork.cc
++++ b/src/core/util/fork.cc
+@@ -51,7 +51,7 @@ class ExecCtxState {
+   ExecCtxState() : fork_complete_(true) {
+     gpr_mu_init(&mu_);
+     gpr_cv_init(&cv_);
+-    gpr_atm_no_barrier_store(&count_, UNBLOCKED(0));
++    gpr_atm_no_barrier_store(&count_, reinterpret_cast<void*>(UNBLOCKED(0)));
+   }
+ 
+   void IncExecCtxCount() {
+@@ -62,17 +62,21 @@ class ExecCtxState {
+     }
+     gpr_atm count = gpr_atm_no_barrier_load(&count_);
+     while (true) {
+-      if (count <= BLOCKED(1)) {
++      if (reinterpret_cast<uintptr_t>(count) <= BLOCKED(1)) {
+         // This only occurs if we are trying to fork.  Wait until the fork()
+         // operation completes before allowing new ExecCtxs.
+         gpr_mu_lock(&mu_);
+-        if (gpr_atm_no_barrier_load(&count_) <= BLOCKED(1)) {
++        if (reinterpret_cast<uintptr_t>(gpr_atm_no_barrier_load(&count_)) <=
++            BLOCKED(1)) {
+           while (!fork_complete_) {
+             gpr_cv_wait(&cv_, &mu_, gpr_inf_future(GPR_CLOCK_REALTIME));
+           }
+         }
+         gpr_mu_unlock(&mu_);
+-      } else if (gpr_atm_no_barrier_cas(&count_, count, count + 1)) {
++      } else if (gpr_atm_no_barrier_cas(
++                     &count_, reinterpret_cast<void*>(count),
++                     reinterpret_cast<void*>(
++                         reinterpret_cast<uintptr_t>(count) + 1))) {
+         break;
+       }
+       count = gpr_atm_no_barrier_load(&count_);
+@@ -88,7 +92,8 @@ class ExecCtxState {
+ 
+   bool BlockExecCtx() {
+     // Assumes there is an active ExecCtx when this function is called
+-    if (gpr_atm_no_barrier_cas(&count_, UNBLOCKED(1), BLOCKED(1))) {
++    if (gpr_atm_no_barrier_cas(&count_, reinterpret_cast<void*>(UNBLOCKED(1)),
++                               reinterpret_cast<void*>(BLOCKED(1)))) {
+       gpr_mu_lock(&mu_);
+       fork_complete_ = false;
+       gpr_mu_unlock(&mu_);
+diff --git a/src/core/util/spinlock.h b/src/core/util/spinlock.h
+index fdbce0cad6..f5652e1d26 100644
+--- a/src/core/util/spinlock.h
++++ b/src/core/util/spinlock.h
+@@ -35,7 +35,7 @@ struct gpr_spinlock {
+ #endif
+ #define GPR_SPINLOCK_STATIC_INITIALIZER {0}
+ 
+-#define gpr_spinlock_trylock(lock) (gpr_atm_acq_cas(&(lock)->atm, 0, 1))
++#define gpr_spinlock_trylock(lock) (gpr_atm_acq_cas(&(lock)->atm, 0, reinterpret_cast<void*>(1)))
+ #define gpr_spinlock_unlock(lock) (gpr_atm_rel_store(&(lock)->atm, 0))
+ // Although the following code spins without any library or system calls, it
+ // still functions under cooperative multithreading. The principle is that
+diff --git a/src/core/util/status_helper.cc b/src/core/util/status_helper.cc
+index e7c956e5ec..aa1a6ba1dd 100644
+--- a/src/core/util/status_helper.cc
++++ b/src/core/util/status_helper.cc
+@@ -415,18 +415,18 @@ absl::Status StatusFromProto(google_rpc_Status* msg) {
+   return status;
+ }
+ 
+-uintptr_t StatusAllocHeapPtr(absl::Status s) {
++void* StatusAllocHeapPtr(absl::Status s) {
+   if (s.ok()) return 0;
+   absl::Status* ptr = new absl::Status(s);
+-  return reinterpret_cast<uintptr_t>(ptr);
++  return reinterpret_cast<void*>(ptr);
+ }
+ 
+-void StatusFreeHeapPtr(uintptr_t ptr) {
++void StatusFreeHeapPtr(void* ptr) {
+   absl::Status* s = reinterpret_cast<absl::Status*>(ptr);
+   delete s;
+ }
+ 
+-absl::Status StatusGetFromHeapPtr(uintptr_t ptr) {
++absl::Status StatusGetFromHeapPtr(void* ptr) {
+   if (ptr == 0) {
+     return absl::OkStatus();
+   } else {
+@@ -434,7 +434,7 @@ absl::Status StatusGetFromHeapPtr(uintptr_t ptr) {
+   }
+ }
+ 
+-absl::Status StatusMoveFromHeapPtr(uintptr_t ptr) {
++absl::Status StatusMoveFromHeapPtr(void* ptr) {
+   if (ptr == 0) {
+     return absl::OkStatus();
+   } else {
+diff --git a/src/core/util/status_helper.h b/src/core/util/status_helper.h
+index ea580d7ae7..c639356d6d 100644
+--- a/src/core/util/status_helper.h
++++ b/src/core/util/status_helper.h
+@@ -125,16 +125,16 @@ absl::Status StatusFromProto(google_rpc_Status* msg);
+ /// Returns ptr that is allocated in the heap memory and the given status is
+ /// copied into. This ptr can be used to get Status later and should be
+ /// freed by StatusFreeHeapPtr. This can be 0 in case of OkStatus.
+-uintptr_t StatusAllocHeapPtr(absl::Status s);
++void* StatusAllocHeapPtr(absl::Status s);
+ 
+ /// Frees the allocated status at heap ptr.
+-void StatusFreeHeapPtr(uintptr_t ptr);
++void StatusFreeHeapPtr(void* ptr);
+ 
+ /// Get the status from a heap ptr.
+-absl::Status StatusGetFromHeapPtr(uintptr_t ptr);
++absl::Status StatusGetFromHeapPtr(void* ptr);
+ 
+ /// Move the status from a heap ptr. (GetFrom & FreeHeap)
+-absl::Status StatusMoveFromHeapPtr(uintptr_t ptr);
++absl::Status StatusMoveFromHeapPtr(void* ptr);
+ 
+ }  // namespace internal
+ 
+diff --git a/src/core/util/sync.cc b/src/core/util/sync.cc
+index 7a5f24409e..cb257b149c 100644
+--- a/src/core/util/sync.cc
++++ b/src/core/util/sync.cc
+@@ -58,7 +58,7 @@ void gpr_event_init(gpr_event* ev) {
+ void gpr_event_set(gpr_event* ev, void* value) {
+   struct sync_array_s* s = hash(ev);
+   gpr_mu_lock(&s->mu);
+-  CHECK_EQ(gpr_atm_acq_load(&ev->state), 0);
++  CHECK_EQ(gpr_atm_acq_load(&ev->state), reinterpret_cast<void*>(0));
+   gpr_atm_rel_store(&ev->state, (gpr_atm)value);
+   gpr_cv_broadcast(&s->cv);
+   gpr_mu_unlock(&s->mu);
+@@ -100,13 +100,13 @@ void gpr_refn(gpr_refcount* r, int n) {
+ }
+ 
+ int gpr_unref(gpr_refcount* r) {
+-  gpr_atm prior = gpr_atm_full_fetch_add(&r->count, -1);
++  uintptr_t prior = gpr_atm_full_fetch_add(&r->count, -1);
+   CHECK_GT(prior, 0);
+   return prior == 1;
+ }
+ 
+ int gpr_ref_is_unique(gpr_refcount* r) {
+-  return gpr_atm_acq_load(&r->count) == 1;
++  return gpr_atm_acq_load(&r->count) == reinterpret_cast<void*>(1);
+ }
+ 
+ void gpr_stats_init(gpr_stats_counter* c, intptr_t n) {
+@@ -119,5 +119,5 @@ void gpr_stats_inc(gpr_stats_counter* c, intptr_t inc) {
+ 
+ intptr_t gpr_stats_read(const gpr_stats_counter* c) {
+   // don't need acquire-load, but we have no no-barrier load yet
+-  return gpr_atm_acq_load(&c->value);
++  return reinterpret_cast<intptr_t>(gpr_atm_acq_load(&c->value));
+ }

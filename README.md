@@ -1,3 +1,14 @@
+# Example Fil-C build command
+
+```
+bazel build --config=opt --config=clang \
+    --copt=-g \
+    --custom_malloc=@bazel_tools//tools/cpp:malloc \
+    --repo_env=CC=/path/to/fil-c/build/bin/clang \
+    --repo_env=CXX=/path/to/fil-c/build/bin/clang++ \
+    fleetbench
+```
+
 # Fleetbench
 
 Fleetbench is a benchmarking suite for Google workloads. It's a

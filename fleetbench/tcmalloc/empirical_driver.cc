@@ -151,7 +151,7 @@ size_t GetProp(absl::string_view name) {
 #if !(defined(ABSL_HAVE_ADDRESS_SANITIZER) || \
       defined(ABSL_HAVE_MEMORY_SANITIZER) ||  \
       defined(ABSL_HAVE_THREAD_SANITIZER) ||  \
-      defined(UNDEFINED_BEHAVIOR_SANITIZER))
+      defined(UNDEFINED_BEHAVIOR_SANITIZER) || 1)
   CHECK(x.has_value());
 #endif
   return x.value_or(0);

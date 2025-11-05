@@ -18,10 +18,24 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 bazel_dep(name = "protoc-gen-validate", version = "1.2.1.bcr.1")
 bazel_dep(name = "protobuf", version = "31.1", repo_name = "com_google_protobuf")
+archive_override(
+    module_name = "protobuf",
+    urls = ["https://github.com/protocolbuffers/protobuf/archive/v31.1.zip"],
+    strip_prefix = "protobuf-31.1",
+    patches = ["//fleetbench/patches/fil-c:protobuf.diff"],
+    patch_strip = 1,
+)
 bazel_dep(name = "platforms", version = "0.0.11")
 bazel_dep(name = "rules_python", version = "1.0.0")
 bazel_dep(name = "rules_cc", version = "0.1.5")
 bazel_dep(name = "abseil-cpp", version = "20250512.1", repo_name = "com_google_absl")
+archive_override(
+    module_name = "abseil-cpp",
+    urls = ["https://github.com/abseil/abseil-cpp/archive/20250512.1.zip"],
+    strip_prefix = "abseil-cpp-20250512.1",
+    patches = ["//fleetbench/patches/fil-c:abseil-cpp.diff"],
+    patch_strip = 1,
+)
 bazel_dep(name = "bazel_skylib", version = "1.7.1")
 bazel_dep(name = "abseil-py", version = "2.1.0", repo_name = "com_google_absl_py")
 bazel_dep(name = "googletest", version = "1.17.0", repo_name = "com_google_googletest")
@@ -29,8 +43,22 @@ bazel_dep(name = "google_benchmark", version = "1.8.5", repo_name = "com_google_
 bazel_dep(name = "tcmalloc", version = "0.0.0-20240411-5ed309d", repo_name = "com_google_tcmalloc")
 bazel_dep(name = "brotli", version = "1.1.0")
 bazel_dep(name = "snappy", version = "1.2.1")
+archive_override(
+    module_name = "snappy",
+    urls = ["https://github.com/google/snappy/archive/1.2.1.zip"],
+    strip_prefix = "snappy-1.2.1",
+    patches = ["//fleetbench/patches/fil-c:snappy.diff"],
+    patch_strip = 1,
+)
 bazel_dep(name = "highway", version = "1.2.0", repo_name = "com_google_highway")
 bazel_dep(name = "grpc", version = "1.74.0", repo_name = "com_github_grpc_grpc")
+archive_override(
+    module_name = "grpc",
+    urls = ["https://github.com/grpc/grpc/archive/v1.74.0.zip"],
+    strip_prefix = "grpc-1.74.0",
+    patches = ["//fleetbench/patches/fil-c:grpc.diff"],
+    patch_strip = 1,
+)
 bazel_dep(name = "libpfm", version = "4.11.0")
 
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
@@ -72,6 +100,8 @@ http_archive(
     sha256 = "b6c537b53356a3af3ca3e621457751fa9a6ba96daf3aebb3526ae0f610863532",
     strip_prefix = "zstd-1.4.5/lib",
     urls = ["https://github.com/facebook/zstd/archive/v1.4.5.zip"],
+    patches = [ "//fleetbench/patches/fil-c:zstd.diff" ],
+    patch_args = [ "-p2" ],
 )
 
 # Use a more recent tcmalloc version than is available in the bazel repository.
@@ -147,4 +177,6 @@ http_archive(
     sha256 = "c7aebfc925f2c3827e3cb607092065f3a48986a16aea1bb10ca70937edac278b",
     strip_prefix = "numactl-2.0.19",
     url = "https://github.com/numactl/numactl/archive/refs/tags/v2.0.19.zip",
+    patches = [ "//fleetbench/patches/fil-c:libnuma.diff" ],
+    patch_args = [ "-p1" ],
 )

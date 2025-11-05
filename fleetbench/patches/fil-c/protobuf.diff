@@ -1,0 +1,1186 @@
+diff --git a/src/google/protobuf/metadata_lite.h b/src/google/protobuf/metadata_lite.h
+index 6425863a5..5a30cef55 100644
+--- a/src/google/protobuf/metadata_lite.h
++++ b/src/google/protobuf/metadata_lite.h
+@@ -10,6 +10,10 @@
+ 
+ #include <string>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#endif
++
+ #include "absl/base/optimization.h"
+ #include "google/protobuf/arena.h"
+ #include "google/protobuf/port.h"
+@@ -45,7 +49,7 @@ class PROTOBUF_EXPORT InternalMetadata {
+  public:
+   constexpr InternalMetadata() : ptr_(0) {}
+   explicit InternalMetadata(Arena* arena) {
+-    ptr_ = reinterpret_cast<intptr_t>(arena);
++    reinterpret_cast<Arena*&>(ptr_) = arena;
+   }
+ 
+   // Delete will delete the unknown fields only if they weren't allocated on an
+@@ -76,7 +80,7 @@ class PROTOBUF_EXPORT InternalMetadata {
+   }
+ 
+   PROTOBUF_NDEBUG_INLINE void* raw_arena_ptr() const {
+-    return reinterpret_cast<void*>(ptr_);
++    return reinterpret_cast<void* const&>(ptr_);
+   }
+ 
+   template <typename T>
+@@ -113,7 +117,8 @@ class PROTOBUF_EXPORT InternalMetadata {
+ 
+   PROTOBUF_NDEBUG_INLINE void InternalSwap(
+       InternalMetadata* PROTOBUF_RESTRICT other) {
+-    std::swap(ptr_, other->ptr_);
++    std::swap(reinterpret_cast<void*&>(ptr_),
++              reinterpret_cast<void*&>(other->ptr_));
+   }
+ 
+   template <typename T>
+@@ -145,7 +150,12 @@ class PROTOBUF_EXPORT InternalMetadata {
+ 
+   template <typename U>
+   U* PtrValue() const {
++#ifdef __FILC__
++    return reinterpret_cast<U*>(
++        zandptr(reinterpret_cast<void* const&>(ptr_), kPtrValueMask));
++#else
+     return reinterpret_cast<U*>(ptr_ & kPtrValueMask);
++#endif
+   }
+ 
+   // If ptr_'s tag is kTagContainer, it points to an instance of this struct.
+@@ -172,8 +182,13 @@ class PROTOBUF_EXPORT InternalMetadata {
+     Container<T>* container = Arena::Create<Container<T>>(my_arena);
+     // Two-step assignment works around a bug in clang's static analyzer:
+     // https://bugs.llvm.org/show_bug.cgi?id=34198.
++#ifdef __FILC__
++    reinterpret_cast<void*&>(ptr_) =
++        zorptr(reinterpret_cast<void*>(container), kUnknownFieldsTagMask);
++#else
+     ptr_ = reinterpret_cast<intptr_t>(container);
+     ptr_ |= kUnknownFieldsTagMask;
++#endif
+     container->arena = my_arena;
+     return &(container->unknown_fields);
+   }
+diff --git a/src/google/protobuf/parse_context.h b/src/google/protobuf/parse_context.h
+index 6b196994e..072282a61 100644
+--- a/src/google/protobuf/parse_context.h
++++ b/src/google/protobuf/parse_context.h
+@@ -980,7 +980,7 @@ template <class T>
+ [[nodiscard]] PROTOBUF_ALWAYS_INLINE uint64_t
+ RotRight7AndReplaceLowByte(uint64_t res, const char& byte) {
+   // TODO: remove the inline assembly
+-#if defined(__x86_64__) && defined(__GNUC__)
++#if defined(__x86_64__) && defined(__GNUC__) && !defined(__FILC__)
+   // This will only use one register for `res`.
+   // `byte` comes as a reference to allow the compiler to generate code like:
+   //
+diff --git a/src/google/protobuf/port.h b/src/google/protobuf/port.h
+index 30d6f36d4..e0c49db34 100644
+--- a/src/google/protobuf/port.h
++++ b/src/google/protobuf/port.h
+@@ -59,7 +59,8 @@ PROTOBUF_ALWAYS_INLINE void StrongPointer(T* var) {
+ }
+ 
+ #if defined(__x86_64__) && defined(__linux__) && !defined(__APPLE__) && \
+-    !defined(__ANDROID__) && defined(__clang__) && __clang_major__ >= 19
++    !defined(__ANDROID__) && defined(__clang__) && __clang_major__ >= 19 && \
++    !defined(__FILC__)
+ // Optimized implementation for clang where we can generate a relocation without
+ // adding runtime instructions.
+ template <typename T, T ptr>
+diff --git a/src/google/protobuf/port_def.inc b/src/google/protobuf/port_def.inc
+index edd6d5122..1ff34a3fe 100644
+--- a/src/google/protobuf/port_def.inc
++++ b/src/google/protobuf/port_def.inc
+@@ -579,7 +579,7 @@ static_assert(PROTOBUF_ABSL_MIN(20230125, 3),
+ #error PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED was previously defined
+ #endif
+ #if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \
+-    !defined(_MSC_VER) && !defined(_WIN32)
++    !defined(_MSC_VER) && !defined(_WIN32) && !defined(__FILC__)
+ #define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED
+ #endif
+ 
+@@ -592,7 +592,7 @@ static_assert(PROTOBUF_ABSL_MIN(20230125, 3),
+ #ifdef PROTOBUF_PREFETCH_WITH_OFFSET
+ #error PROTOBUF_PREFETCH_WITH_OFFSET was previously defined
+ #endif
+-#if defined(__x86_64__) && defined(__GNUC__)
++#if defined(__x86_64__) && defined(__GNUC__) && !defined(__FILC__)
+ #define PROTOBUF_PREFETCH_WITH_OFFSET(base, offset) \
+   asm("prefetcht0 " #offset "(%0)" : : "r"(base));
+ #else
+diff --git a/src/google/protobuf/repeated_field.h b/src/google/protobuf/repeated_field.h
+index aafa1f53c..598f25c55 100644
+--- a/src/google/protobuf/repeated_field.h
++++ b/src/google/protobuf/repeated_field.h
+@@ -32,6 +32,10 @@
+ #include <type_traits>
+ #include <utility>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#endif
++
+ #include "absl/base/attributes.h"
+ #include "absl/base/dynamic_annotations.h"
+ #include "absl/base/optimization.h"
+@@ -149,7 +153,12 @@ constexpr int SooCapacityElements(size_t element_size) {
+ struct LongSooRep {
+   // Returns char* rather than void* so callers can do pointer arithmetic.
+   char* elements() const {
++#ifdef __FILC__
++    auto ret = reinterpret_cast<char*>(
++        zandptr(reinterpret_cast<void* const&>(elements_int), kSooPtrMask));
++#else
+     auto ret = reinterpret_cast<char*>(elements_int & kSooPtrMask);
++#endif
+     ABSL_DCHECK_NE(ret, nullptr);
+     return ret;
+   }
+@@ -160,8 +169,8 @@ struct LongSooRep {
+ };
+ struct ShortSooRep {
+   constexpr ShortSooRep() = default;
+-  explicit ShortSooRep(Arena* arena)
+-      : arena_and_size(reinterpret_cast<uintptr_t>(arena)) {
++  explicit ShortSooRep(Arena* arena) {
++    reinterpret_cast<Arena*&>(arena_and_size) = arena;
+     ABSL_DCHECK_EQ(size(), 0);
+   }
+ 
+@@ -192,7 +201,12 @@ struct SooRep {
+   }
+   Arena* soo_arena() const {
+     ABSL_DCHECK(is_soo());
++#ifdef __FILC__
++    return reinterpret_cast<Arena*>(zandptr(
++        reinterpret_cast<void* const&>(short_rep.arena_and_size), kSooPtrMask));
++#else
+     return reinterpret_cast<Arena*>(short_rep.arena_and_size & kSooPtrMask);
++#endif
+   }
+   int size(bool is_soo) const {
+     ABSL_DCHECK_EQ(is_soo, this->is_soo());
+@@ -209,8 +223,14 @@ struct SooRep {
+     ABSL_DCHECK_EQ(is_soo, this->is_soo());
+     if (is_soo) {
+       ABSL_DCHECK_LE(size, kSooSizeMask);
++#ifdef __FILC__
++      auto& aas = reinterpret_cast<void*&>(short_rep.arena_and_size);
++      aas = zandptr(aas, kSooPtrMask);
++      aas = zorptr(aas, size);
++#else
+       short_rep.arena_and_size &= kSooPtrMask;
+       short_rep.arena_and_size |= size;
++#endif
+     } else {
+       long_rep.size = size;
+     }
+@@ -224,7 +244,11 @@ struct SooRep {
+                    uintptr_t{0});
+     if (was_soo) long_rep.size = short_rep.size();
+     long_rep.capacity = capacity;
++#ifdef __FILC__
++    reinterpret_cast<void *&>(long_rep.elements_int) = zorptr(elements, kNotSooBit);
++#else
+     long_rep.elements_int = reinterpret_cast<uintptr_t>(elements) | kNotSooBit;
++#endif
+   }
+ 
+   union {
+diff --git a/src/google/protobuf/repeated_ptr_field.cc b/src/google/protobuf/repeated_ptr_field.cc
+index 1eee2f24a..58a3ef869 100644
+--- a/src/google/protobuf/repeated_ptr_field.cc
++++ b/src/google/protobuf/repeated_ptr_field.cc
+@@ -19,6 +19,10 @@
+ #include <new>
+ #include <string>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#endif
++
+ #include "absl/base/optimization.h"
+ #include "absl/base/prefetch.h"
+ #include "absl/log/absl_check.h"
+@@ -84,8 +88,12 @@ void** RepeatedPtrFieldBase::InternalExtend(int extend_amount) {
+     }
+   }
+ 
++#ifdef __FILC__
++  tagged_rep_or_elem_ = zorptr(new_rep, 1);
++#else
+   tagged_rep_or_elem_ =
+       reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(new_rep) + 1);
++#endif
+ 
+   return &new_rep->elements[current_size_];
+ }
+diff --git a/src/google/protobuf/repeated_ptr_field.h b/src/google/protobuf/repeated_ptr_field.h
+index e98f8df60..ea0be15bc 100644
+--- a/src/google/protobuf/repeated_ptr_field.h
++++ b/src/google/protobuf/repeated_ptr_field.h
+@@ -32,6 +32,10 @@
+ #include <type_traits>
+ #include <utility>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#endif
++
+ #include "absl/base/attributes.h"
+ #include "absl/base/optimization.h"
+ #include "absl/base/prefetch.h"
+@@ -77,9 +81,16 @@ namespace internal {
+ // Swaps two non-overlapping blocks of memory of size `N`
+ template <size_t N>
+ inline void memswap(char* PROTOBUF_RESTRICT a, char* PROTOBUF_RESTRICT b) {
++#ifdef __FILC__
++  char tmp[N];
++  memmove(tmp, a, N);
++  memmove(a, b, N);
++  memmove(b, tmp, N);
++#else
+   // `PROTOBUF_RESTRICT` tells compiler that blocks do not overlapping which
+   // allows it to generate optimized code for swap_ranges.
+   std::swap_ranges(a, a + N, b);
++#endif
+ }
+ 
+ // A trait that tells offset of `T::arena_`.
+@@ -680,8 +691,12 @@ class PROTOBUF_EXPORT RepeatedPtrFieldBase {
+   }
+   Rep* rep() {
+     ABSL_DCHECK(!using_sso());
++#ifdef __FILC__
++    return reinterpret_cast<Rep*>(zandptr(tagged_rep_or_elem_, ~1ULL));
++#else
+     return reinterpret_cast<Rep*>(
+         reinterpret_cast<uintptr_t>(tagged_rep_or_elem_) - 1);
++#endif
+   }
+   const Rep* rep() const {
+     return const_cast<RepeatedPtrFieldBase*>(this)->rep();
+diff --git a/upb/hash/common.c b/upb/hash/common.c
+index c17a004e6..2db7a49d7 100644
+--- a/upb/hash/common.c
++++ b/upb/hash/common.c
+@@ -619,7 +619,7 @@ void upb_strtable_setentryvalue(upb_strtable* t, intptr_t iter, upb_value v) {
+ // ensure that inttable is never used with a value of this sentinel type
+ // (pointers and u32 values will never be; i32 needs to be handled carefully
+ // to avoid sign-extending into this value).
+-static const upb_value kInttableSentinel = {.val = UINT64_MAX};
++static const upb_value kInttableSentinel = {.val = (void*)UINT64_MAX};
+ static uint32_t presence_mask_arr_size(uint32_t array_size) {
+   return (array_size + 7) / 8;  // sizeof(uint8_t) is always 1.
+ }
+@@ -901,7 +901,7 @@ void upb_inttable_removeiter(upb_inttable* t, intptr_t* iter) {
+   intptr_t i = *iter;
+   if ((size_t)i < t->array_size) {
+     t->array_count--;
+-    mutable_array(t)[i].val = -1;
++    mutable_array(t)[i].val = (void*)-1;
+   } else {
+     upb_tabent* ent = &t->t.entries[i - t->array_size];
+     upb_tabent* prev = NULL;
+diff --git a/upb/hash/common.h b/upb/hash/common.h
+index b04821b54..c28ea2fb9 100644
+--- a/upb/hash/common.h
++++ b/upb/hash/common.h
+@@ -42,7 +42,7 @@ extern "C" {
+ /* upb_value ******************************************************************/
+ 
+ typedef struct {
+-  uint64_t val;
++  void* val;
+ } upb_value;
+ 
+ /* For each value ctype, define the following set of functions:
+@@ -55,7 +55,7 @@ typedef struct {
+  * upb_value upb_value_int32(int32_t val); */
+ #define FUNCS(name, membername, type_t, converter)                   \
+   UPB_INLINE void upb_value_set##name(upb_value* val, type_t cval) { \
+-    val->val = (uint64_t)cval;                                       \
++    val->val = (void*)(converter)cval;                               \
+   }                                                                  \
+   UPB_INLINE upb_value upb_value_##name(type_t val) {                \
+     upb_value ret;                                                   \
+@@ -66,15 +66,15 @@ typedef struct {
+     return (type_t)(converter)val.val;                               \
+   }
+ 
+-FUNCS(int32, int32, int32_t, int32_t)
+-FUNCS(int64, int64, int64_t, int64_t)
+-FUNCS(uint32, uint32, uint32_t, uint32_t)
+-FUNCS(uint64, uint64, uint64_t, uint64_t)
+-FUNCS(bool, _bool, bool, bool)
+-FUNCS(cstr, cstr, char*, uintptr_t)
++FUNCS(int32, int32, int32_t, uintptr_t)
++FUNCS(int64, int64, int64_t, uintptr_t)
++FUNCS(uint32, uint32, uint32_t, uintptr_t)
++FUNCS(uint64, uint64, uint64_t, uintptr_t)
++FUNCS(bool, _bool, bool, uintptr_t)
++FUNCS(cstr, cstr, char*, char*)
+ FUNCS(uintptr, uptr, uintptr_t, uintptr_t)
+-FUNCS(ptr, ptr, void*, uintptr_t)
+-FUNCS(constptr, constptr, const void*, uintptr_t)
++FUNCS(ptr, ptr, void*, void*)
++FUNCS(constptr, constptr, const void*, const void*)
+ 
+ #undef FUNCS
+ 
+diff --git a/upb/mem/arena.c b/upb/mem/arena.c
+index 16e4e4e14..8c7493a4d 100644
+--- a/upb/mem/arena.c
++++ b/upb/mem/arena.c
+@@ -14,6 +14,10 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#endif
++
+ #include "upb/mem/alloc.h"
+ #include "upb/mem/internal/arena.h"
+ #include "upb/port/atomic.h"
+@@ -38,7 +42,7 @@ typedef struct upb_MemBlock {
+ typedef struct upb_ArenaInternal {
+   // upb_alloc* together with a low bit which signals if there is an initial
+   // block.
+-  uintptr_t block_alloc;
++  void* block_alloc;
+ 
+   // The cleanup for the allocator. This is called after all the blocks are
+   // freed in an arena.
+@@ -51,7 +55,7 @@ typedef struct upb_ArenaInternal {
+   // The low bit is tagged:
+   //   0: pointer to parent
+   //   1: count, left shifted by one
+-  UPB_ATOMIC(uintptr_t) parent_or_count;
++  UPB_ATOMIC(void*) parent_or_count;
+ 
+   // All nodes that are fused together are in a singly-linked list.
+   // == NULL at end of list.
+@@ -64,7 +68,7 @@ typedef struct upb_ArenaInternal {
+   //   without having to walk the entire list.
+   // - If the low bit is not set, is a pointer to the previous node in the list,
+   //   such that a->previous_or_tail->next == a.
+-  UPB_ATOMIC(uintptr_t) previous_or_tail;
++  UPB_ATOMIC(void*) previous_or_tail;
+ 
+   // Linked list of blocks to free/cleanup.
+   upb_MemBlock* blocks;
+@@ -83,7 +87,7 @@ typedef struct {
+ 
+ typedef struct {
+   upb_ArenaInternal* root;
+-  uintptr_t tagged_count;
++  void* tagged_count;
+ } upb_ArenaRoot;
+ 
+ static const size_t kUpb_MemblockReserve =
+@@ -100,81 +104,93 @@ static upb_Arena* upb_Arena_FromInternal(const upb_ArenaInternal* ai) {
+   return UPB_PTR_AT(ai, offset, upb_Arena);
+ }
+ 
+-static bool _upb_Arena_IsTaggedRefcount(uintptr_t parent_or_count) {
+-  return (parent_or_count & 1) == 1;
++static bool _upb_Arena_IsTaggedRefcount(void* parent_or_count) {
++  return ((uintptr_t)parent_or_count & 1) == 1;
+ }
+ 
+-static bool _upb_Arena_IsTaggedPointer(uintptr_t parent_or_count) {
+-  return (parent_or_count & 1) == 0;
++static bool _upb_Arena_IsTaggedPointer(void* parent_or_count) {
++  return ((uintptr_t)parent_or_count & 1) == 0;
+ }
+ 
+-static uintptr_t _upb_Arena_RefCountFromTagged(uintptr_t parent_or_count) {
++static uintptr_t _upb_Arena_RefCountFromTagged(void* parent_or_count) {
+   UPB_ASSERT(_upb_Arena_IsTaggedRefcount(parent_or_count));
+-  return parent_or_count >> 1;
++  return (uintptr_t)parent_or_count >> 1;
+ }
+ 
+-static uintptr_t _upb_Arena_TaggedFromRefcount(uintptr_t refcount) {
+-  uintptr_t parent_or_count = (refcount << 1) | 1;
++static void*_upb_Arena_TaggedFromRefcount(uintptr_t refcount) {
++  void* parent_or_count = (void*)((refcount << 1) | 1);
+   UPB_ASSERT(_upb_Arena_IsTaggedRefcount(parent_or_count));
+   return parent_or_count;
+ }
+ 
+ static upb_ArenaInternal* _upb_Arena_PointerFromTagged(
+-    uintptr_t parent_or_count) {
++    void* parent_or_count) {
+   UPB_ASSERT(_upb_Arena_IsTaggedPointer(parent_or_count));
+   return (upb_ArenaInternal*)parent_or_count;
+ }
+ 
+-static uintptr_t _upb_Arena_TaggedFromPointer(upb_ArenaInternal* ai) {
+-  uintptr_t parent_or_count = (uintptr_t)ai;
++static void* _upb_Arena_TaggedFromPointer(upb_ArenaInternal* ai) {
++  void* parent_or_count = (void*)ai;
+   UPB_ASSERT(_upb_Arena_IsTaggedPointer(parent_or_count));
+   return parent_or_count;
+ }
+ 
+-static bool _upb_Arena_IsTaggedTail(uintptr_t previous_or_tail) {
+-  return (previous_or_tail & 1) == 1;
++static bool _upb_Arena_IsTaggedTail(void* previous_or_tail) {
++  return ((uintptr_t)previous_or_tail & 1) == 1;
+ }
+ 
+-static bool _upb_Arena_IsTaggedPrevious(uintptr_t previous_or_tail) {
+-  return (previous_or_tail & 1) == 0;
++static bool _upb_Arena_IsTaggedPrevious(void* previous_or_tail) {
++  return ((uintptr_t)previous_or_tail & 1) == 0;
+ }
+ 
+ static upb_ArenaInternal* _upb_Arena_TailFromTagged(
+-    uintptr_t previous_or_tail) {
++    void* previous_or_tail) {
+   UPB_ASSERT(_upb_Arena_IsTaggedTail(previous_or_tail));
+-  return (upb_ArenaInternal*)(previous_or_tail ^ 1);
++#ifdef __FILC__
++  return (upb_ArenaInternal*)zandptr(previous_or_tail, ~1ULL);
++#else
++  return (upb_ArenaInternal*)(((uintptr_t)previous_or_tail) ^ 1);
++#endif
+ }
+ 
+-static uintptr_t _upb_Arena_TaggedFromTail(upb_ArenaInternal* tail) {
+-  uintptr_t previous_or_tail = (uintptr_t)tail | 1;
++static void* _upb_Arena_TaggedFromTail(upb_ArenaInternal* tail) {
++  void* previous_or_tail = zorptr(tail, 1);
+   UPB_ASSERT(_upb_Arena_IsTaggedTail(previous_or_tail));
+   return previous_or_tail;
+ }
+ 
+ static upb_ArenaInternal* _upb_Arena_PreviousFromTagged(
+-    uintptr_t previous_or_tail) {
++    void* previous_or_tail) {
+   UPB_ASSERT(_upb_Arena_IsTaggedPrevious(previous_or_tail));
+   return (upb_ArenaInternal*)previous_or_tail;
+ }
+ 
+-static uintptr_t _upb_Arena_TaggedFromPrevious(upb_ArenaInternal* ai) {
+-  uintptr_t previous = (uintptr_t)ai;
++static void* _upb_Arena_TaggedFromPrevious(upb_ArenaInternal* ai) {
++  void* previous = (void*)ai;
+   UPB_ASSERT(_upb_Arena_IsTaggedPrevious(previous));
+   return previous;
+ }
+ 
+ static upb_alloc* _upb_ArenaInternal_BlockAlloc(upb_ArenaInternal* ai) {
++#ifdef __FILC__
++  return zandptr(ai->block_alloc, ~1ULL);
++#else
+   return (upb_alloc*)(ai->block_alloc & ~0x1);
++#endif
+ }
+ 
+-static uintptr_t _upb_Arena_MakeBlockAlloc(upb_alloc* alloc, bool has_initial) {
++static void* _upb_Arena_MakeBlockAlloc(upb_alloc* alloc, bool has_initial) {
++#ifdef __FILC__
++  return zorptr(alloc, has_initial ? 1 : 0);
++#else
+   uintptr_t alloc_uint = (uintptr_t)alloc;
+   UPB_ASSERT((alloc_uint & 1) == 0);
+-  return alloc_uint | (has_initial ? 1 : 0);
++  return (void*)(alloc_uint | (has_initial ? 1 : 0));
++#endif
+ }
+ 
+ static bool _upb_ArenaInternal_HasInitialBlock(upb_ArenaInternal* ai) {
+-  return ai->block_alloc & 0x1;
++  return ((uintptr_t)ai->block_alloc) & 0x1;
+ }
+ 
+ #ifdef UPB_TRACING_ENABLED
+@@ -213,7 +229,7 @@ void upb_Arena_LogFree(const upb_Arena* arena) {
+ // If it has a parent, then acquire memory order is provided for both the root
+ // and the refcount. Thread safe.
+ static upb_ArenaRoot _upb_Arena_FindRoot(upb_ArenaInternal* ai) {
+-  uintptr_t poc = upb_Atomic_Load(&ai->parent_or_count, memory_order_relaxed);
++  void* poc = upb_Atomic_Load(&ai->parent_or_count, memory_order_relaxed);
+   if (_upb_Arena_IsTaggedRefcount(poc)) {
+     // Fast, relaxed path - arenas that have never been fused to a parent only
+     // need relaxed memory order, since they're returning themselves and the
+@@ -254,7 +270,7 @@ uintptr_t upb_Arena_SpaceAllocated(const upb_Arena* arena,
+   // monotonic output (any arena counted by a previous invocation is counted by
+   // this one), we instead iterate forwards and backwards so that we only see
+   // the results of completed fuses.
+-  uintptr_t previous_or_tail =
++  void* previous_or_tail =
+       upb_Atomic_Load(&ai->previous_or_tail, memory_order_acquire);
+   while (_upb_Arena_IsTaggedPrevious(previous_or_tail)) {
+     upb_ArenaInternal* previous =
+@@ -290,7 +306,7 @@ uintptr_t upb_Arena_SpaceAllocated(const upb_Arena* arena,
+ }
+ 
+ uint32_t upb_Arena_DebugRefCount(const upb_Arena* a) {
+-  uintptr_t tagged = _upb_Arena_FindRoot(upb_Arena_Internal(a)).tagged_count;
++  void* tagged = _upb_Arena_FindRoot(upb_Arena_Internal(a)).tagged_count;
+   return (uint32_t)_upb_Arena_RefCountFromTagged(tagged);
+ }
+ 
+@@ -504,7 +520,7 @@ void upb_Arena_Free(upb_Arena* a) {
+   upb_ArenaInternal* ai = upb_Arena_Internal(a);
+   // Cannot be replaced with _upb_Arena_FindRoot, as that provides only a
+   // relaxed read of the refcount if ai is already the root.
+-  uintptr_t poc = upb_Atomic_Load(&ai->parent_or_count, memory_order_acquire);
++  void* poc = upb_Atomic_Load(&ai->parent_or_count, memory_order_acquire);
+ retry:
+   while (_upb_Arena_IsTaggedPointer(poc)) {
+     ai = _upb_Arena_PointerFromTagged(poc);
+@@ -546,7 +562,7 @@ retry:
+ static upb_ArenaInternal* _upb_Arena_LinkForward(
+     upb_ArenaInternal* const parent, upb_ArenaInternal* child) {
+   UPB_TSAN_CHECK_PUBLISHED(parent);
+-  uintptr_t parent_previous_or_tail =
++  void* parent_previous_or_tail =
+       upb_Atomic_Load(&parent->previous_or_tail, memory_order_acquire);
+ 
+   // Optimization: use parent->previous_or_tail to skip to TAIL(parent) in O(1)
+@@ -597,7 +613,7 @@ void _upb_Arena_UpdateParentTail(upb_ArenaInternal* parent,
+   // However, we are not guaranteed that child->previous_or_tail is the true
+   // tail.  A racing fuse may have appended to child's list but not yet updated
+   // child->previous_or_tail.
+-  uintptr_t child_previous_or_tail =
++  void* child_previous_or_tail =
+       upb_Atomic_Load(&child->previous_or_tail, memory_order_acquire);
+   upb_ArenaInternal* new_parent_tail =
+       _upb_Arena_TailFromTagged(child_previous_or_tail);
+@@ -606,7 +622,7 @@ void _upb_Arena_UpdateParentTail(upb_ArenaInternal* parent,
+   // If another thread fused with parent, such that it is no longer a root,
+   // don't overwrite their previous pointer with our tail. Relaxed order is fine
+   // here as we only inspect the tag bit.
+-  uintptr_t parent_previous_or_tail =
++  void* parent_previous_or_tail =
+       upb_Atomic_Load(&parent->previous_or_tail, memory_order_relaxed);
+   if (_upb_Arena_IsTaggedTail(parent_previous_or_tail)) {
+     upb_Atomic_CompareExchangeStrong(
+@@ -692,10 +708,10 @@ static upb_ArenaInternal* _upb_Arena_DoFuse(upb_ArenaInternal** ai1,
+   // different node, during a previous and failed DoFuse() attempt. But we will
+   // not lose track of these refs because we always add them to our overall
+   // delta.
+-  uintptr_t r2_untagged_count = r2.tagged_count & ~1;
+-  uintptr_t with_r2_refs = r1.tagged_count + r2_untagged_count;
++  uintptr_t r2_untagged_count = (uintptr_t)r2.tagged_count & ~1;
++  uintptr_t with_r2_refs = (uintptr_t)r1.tagged_count + r2_untagged_count;
+   if (!upb_Atomic_CompareExchangeStrong(
+-          &r1.root->parent_or_count, &r1.tagged_count, with_r2_refs,
++          &r1.root->parent_or_count, &r1.tagged_count, (void*)with_r2_refs,
+           memory_order_release, memory_order_acquire)) {
+     return NULL;
+   }
+@@ -729,10 +745,10 @@ static bool _upb_Arena_FixupRefs(upb_ArenaInternal* new_root,
+   // not valid for a decrement that could cause the overall fused arena to reach
+   // a zero refcount to race with this function, as that could result in a
+   // use-after-free anyway.
+-  uintptr_t poc =
++  void* poc =
+       upb_Atomic_Load(&new_root->parent_or_count, memory_order_relaxed);
+   if (_upb_Arena_IsTaggedPointer(poc)) return false;
+-  uintptr_t with_refs = poc - ref_delta;
++  void* with_refs = (void*)((uintptr_t)poc - ref_delta);
+   UPB_ASSERT(!_upb_Arena_IsTaggedPointer(with_refs));
+   // Relaxed order on success is safe here, for the same reasons as the relaxed
+   // read above. Relaxed order is safe on failure because the updated value is
+diff --git a/upb/message/copy.c b/upb/message/copy.c
+index 8f1af7991..750bcc34a 100644
+--- a/upb/message/copy.c
++++ b/upb/message/copy.c
+@@ -288,7 +288,7 @@ upb_Message* _upb_Message_Copy(upb_Message* dst, const upb_Message* src,
+       upb_StringView* unknown = upb_TaggedAuxPtr_UnknownData(tagged_ptr);
+       // Make a copy into destination arena.
+       if (!UPB_PRIVATE(_upb_Message_AddUnknown)(dst, unknown->data,
+-                                                unknown->size, arena, false)) {
++                                                unknown->size, arena, NULL)) {
+         return NULL;
+       }
+     }
+diff --git a/upb/message/copy_test.cc b/upb/message/copy_test.cc
+index 2e05517f4..17d82b83f 100644
+--- a/upb/message/copy_test.cc
++++ b/upb/message/copy_test.cc
+@@ -359,7 +359,7 @@ TEST(GeneratedCode, DeepCloneMessageWithUnknowns) {
+   std::string unknown_data(data, len);
+   // Add unknown data.
+   UPB_PRIVATE(_upb_Message_AddUnknown)
+-  (UPB_UPCAST(msg), data, len, source_arena, false);
++  (UPB_UPCAST(msg), data, len, source_arena, nullptr);
+   // Create clone.
+   upb_Arena* clone_arena = upb_Arena_New();
+   protobuf_test_messages_proto2_TestAllTypesProto2* clone =
+diff --git a/upb/message/internal/accessors.h b/upb/message/internal/accessors.h
+index 1cb6583ec..775b9e9ec 100644
+--- a/upb/message/internal/accessors.h
++++ b/upb/message/internal/accessors.h
+@@ -22,6 +22,7 @@
+ #include "upb/message/internal/message.h"
+ #include "upb/message/internal/tagged_ptr.h"
+ #include "upb/message/internal/types.h"
++#include "upb/message/tagged_ptr.h"
+ #include "upb/message/value.h"
+ #include "upb/mini_table/enum.h"
+ #include "upb/mini_table/extension.h"
+@@ -439,14 +440,14 @@ UPB_API_INLINE const struct upb_Map* upb_Message_GetMap(
+   return ret;
+ }
+ 
+-UPB_API_INLINE uintptr_t upb_Message_GetTaggedMessagePtr(
++UPB_API_INLINE upb_TaggedMessagePtr upb_Message_GetTaggedMessagePtr(
+     const struct upb_Message* msg, const upb_MiniTableField* f,
+     struct upb_Message* default_val) {
+   UPB_ASSUME(upb_MiniTableField_CType(f) == kUpb_CType_Message);
+   UPB_ASSUME(UPB_PRIVATE(_upb_MiniTableField_GetRep)(f) ==
+              UPB_SIZE(kUpb_FieldRep_4Byte, kUpb_FieldRep_8Byte));
+   UPB_ASSUME(upb_MiniTableField_IsScalar(f));
+-  uintptr_t tagged;
++  upb_TaggedMessagePtr tagged;
+   _upb_Message_GetNonExtensionField(msg, f, &default_val, &tagged);
+   return tagged;
+ }
+@@ -456,7 +457,7 @@ UPB_API_INLINE uintptr_t upb_Message_GetTaggedMessagePtr(
+ // message.
+ UPB_INLINE void UPB_PRIVATE(_upb_Message_SetTaggedMessagePtr)(
+     struct upb_Message* msg, const upb_MiniTableField* f,
+-    uintptr_t sub_message) {
++    upb_TaggedMessagePtr sub_message) {
+   UPB_ASSUME(upb_MiniTableField_CType(f) == kUpb_CType_Message);
+   UPB_ASSUME(UPB_PRIVATE(_upb_MiniTableField_GetRep)(f) ==
+              UPB_SIZE(kUpb_FieldRep_4Byte, kUpb_FieldRep_8Byte));
+@@ -466,7 +467,7 @@ UPB_INLINE void UPB_PRIVATE(_upb_Message_SetTaggedMessagePtr)(
+ 
+ UPB_API_INLINE const struct upb_Message* upb_Message_GetMessage(
+     const struct upb_Message* msg, const upb_MiniTableField* f) {
+-  uintptr_t tagged = upb_Message_GetTaggedMessagePtr(msg, f, NULL);
++  upb_TaggedMessagePtr tagged = upb_Message_GetTaggedMessagePtr(msg, f, NULL);
+   return upb_TaggedMessagePtr_GetNonEmptyMessage(tagged);
+ }
+ 
+diff --git a/upb/message/internal/array.h b/upb/message/internal/array.h
+index 704bf729e..50b87f57f 100644
+--- a/upb/message/internal/array.h
++++ b/upb/message/internal/array.h
+@@ -11,6 +11,10 @@
+ #include <stdint.h>
+ #include <string.h>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#endif
++
+ #include "upb/mem/arena.h"
+ 
+ // Must be last.
+@@ -54,7 +58,11 @@ UPB_INLINE void UPB_PRIVATE(_upb_Array_SetTaggedPtr)(struct upb_Array* array,
+   UPB_ASSERT(lg2 != 1);
+   UPB_ASSERT(lg2 <= 4);
+   const size_t bits = lg2 - (lg2 != 0);
++#ifdef __FILC__
++  *(void **)&array->UPB_ONLYBITS(data) = zorptr(data, bits);
++#else
+   array->UPB_ONLYBITS(data) = (uintptr_t)data | bits;
++#endif
+ }
+ 
+ UPB_INLINE size_t
+@@ -66,7 +74,12 @@ UPB_PRIVATE(_upb_Array_ElemSizeLg2)(const struct upb_Array* array) {
+ 
+ UPB_API_INLINE const void* upb_Array_DataPtr(const struct upb_Array* array) {
+   UPB_PRIVATE(_upb_Array_ElemSizeLg2)(array);  // Check assertions.
++#ifdef __FILC__
++  return zandptr(*(void**)&array->UPB_ONLYBITS(data),
++                 ~(uintptr_t)_UPB_ARRAY_MASK_ALL);
++#else
+   return (void*)(array->UPB_ONLYBITS(data) & ~(uintptr_t)_UPB_ARRAY_MASK_ALL);
++#endif
+ }
+ 
+ UPB_API_INLINE void* upb_Array_MutableDataPtr(struct upb_Array* array) {
+diff --git a/upb/message/internal/compare_unknown_test.cc b/upb/message/internal/compare_unknown_test.cc
+index 2707ee4bf..eb5e19928 100644
+--- a/upb/message/internal/compare_unknown_test.cc
++++ b/upb/message/internal/compare_unknown_test.cc
+@@ -116,9 +116,9 @@ upb_UnknownCompareResult CompareUnknownWithMaxDepth(UnknownFields uf1,
+   std::string buf1 = ToBinaryPayload(uf1);
+   std::string buf2 = ToBinaryPayload(uf2);
+   UPB_PRIVATE(_upb_Message_AddUnknown)(UPB_UPCAST(msg1), buf1.data(),
+-                                       buf1.size(), arena1.ptr(), false);
++                                       buf1.size(), arena1.ptr(), nullptr);
+   UPB_PRIVATE(_upb_Message_AddUnknown)(UPB_UPCAST(msg2), buf2.data(),
+-                                       buf2.size(), arena2.ptr(), false);
++                                       buf2.size(), arena2.ptr(), nullptr);
+   return UPB_PRIVATE(_upb_Message_UnknownFieldsAreEqual)(
+       UPB_UPCAST(msg1), UPB_UPCAST(msg2), max_depth);
+ }
+diff --git a/upb/message/internal/message.h b/upb/message/internal/message.h
+index 994ec6cce..a640ac932 100644
+--- a/upb/message/internal/message.h
++++ b/upb/message/internal/message.h
+@@ -19,6 +19,10 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#endif
++
+ #include "upb/base/string_view.h"
+ #include "upb/mem/arena.h"
+ #include "upb/message/internal/extension.h"
+@@ -45,7 +49,7 @@ typedef struct upb_TaggedAuxPtr {
+   // 00 - non-aliased unknown data
+   // 10 - aliased unknown data
+   // 01 - extension
+-  uintptr_t ptr;
++  void* ptr;
+ } upb_TaggedAuxPtr;
+ 
+ UPB_INLINE bool upb_TaggedAuxPtr_IsNull(upb_TaggedAuxPtr ptr) {
+@@ -53,25 +57,33 @@ UPB_INLINE bool upb_TaggedAuxPtr_IsNull(upb_TaggedAuxPtr ptr) {
+ }
+ 
+ UPB_INLINE bool upb_TaggedAuxPtr_IsExtension(upb_TaggedAuxPtr ptr) {
+-  return ptr.ptr & 1;
++  return (uintptr_t)ptr.ptr & 1;
+ }
+ 
+ UPB_INLINE bool upb_TaggedAuxPtr_IsUnknown(upb_TaggedAuxPtr ptr) {
+-  return (ptr.ptr != 0) && ((ptr.ptr & 1) == 0);
++  return (ptr.ptr != 0) && (((uintptr_t)ptr.ptr & 1) == 0);
+ }
+ 
+ UPB_INLINE bool upb_TaggedAuxPtr_IsUnknownAliased(upb_TaggedAuxPtr ptr) {
+-  return (ptr.ptr != 0) && ((ptr.ptr & 2) == 2);
++  return (ptr.ptr != 0) && (((uintptr_t)ptr.ptr & 2) == 2);
+ }
+ 
+ UPB_INLINE upb_Extension* upb_TaggedAuxPtr_Extension(upb_TaggedAuxPtr ptr) {
+   UPB_ASSERT(upb_TaggedAuxPtr_IsExtension(ptr));
++#ifdef __FILC__
++  return (upb_Extension*)zandptr(ptr.ptr, ~3ULL);
++#else
+   return (upb_Extension*)(ptr.ptr & ~3ULL);
++#endif
+ }
+ 
+ UPB_INLINE upb_StringView* upb_TaggedAuxPtr_UnknownData(upb_TaggedAuxPtr ptr) {
+   UPB_ASSERT(!upb_TaggedAuxPtr_IsExtension(ptr));
++#ifdef __FILC__
++  return (upb_StringView*)zandptr(ptr.ptr, ~3ULL);
++#else
+   return (upb_StringView*)(ptr.ptr & ~3ULL);
++#endif
+ }
+ 
+ UPB_INLINE upb_TaggedAuxPtr upb_TaggedAuxPtr_Null(void) {
+@@ -83,7 +95,11 @@ UPB_INLINE upb_TaggedAuxPtr upb_TaggedAuxPtr_Null(void) {
+ UPB_INLINE upb_TaggedAuxPtr
+ upb_TaggedAuxPtr_MakeExtension(const upb_Extension* e) {
+   upb_TaggedAuxPtr ptr;
+-  ptr.ptr = (uintptr_t)e | 1;
++#ifdef __FILC__
++  ptr.ptr = zorptr((void*)e, 1);
++#else
++  ptr.ptr = (void*)((uintptr_t)e | 1);
++#endif
+   return ptr;
+ }
+ 
+@@ -93,7 +109,7 @@ upb_TaggedAuxPtr_MakeExtension(const upb_Extension* e) {
+ UPB_INLINE upb_TaggedAuxPtr
+ upb_TaggedAuxPtr_MakeUnknownData(const upb_StringView* sv) {
+   upb_TaggedAuxPtr ptr;
+-  ptr.ptr = (uintptr_t)sv;
++  ptr.ptr = (void*)sv;
+   return ptr;
+ }
+ 
+@@ -102,7 +118,11 @@ upb_TaggedAuxPtr_MakeUnknownData(const upb_StringView* sv) {
+ UPB_INLINE upb_TaggedAuxPtr
+ upb_TaggedAuxPtr_MakeUnknownDataAliased(const upb_StringView* sv) {
+   upb_TaggedAuxPtr ptr;
+-  ptr.ptr = (uintptr_t)sv | 2;
++#ifdef __FILC__
++  ptr.ptr = zorptr((void*)sv, 2);
++#else
++  ptr.ptr = (void*)((uintptr_t)sv | 2);
++#endif
+   return ptr;
+ }
+ 
+@@ -144,15 +164,21 @@ UPB_NOINLINE bool UPB_PRIVATE(_upb_Message_AddUnknownSlowPath)(
+ 
+ // Adds unknown data (serialized protobuf data) to the given message. The data
+ // must represent one or more complete and well formed proto fields.
+-// If alias is set, will keep a view to the provided data; otherwise a copy is
+-// made.
++//
++// If `alias_base` is NULL, the bytes from `data` will be copied into the
++// destination arena. Otherwise it must be a pointer to the beginning of the
++// buffer that `data` points into, which signals that the message must alias
++// the bytes instead of copying them. The value of `alias_base` is also used
++// to mark the boundary of the buffer, so that we do not inappropriately
++// coalesce two buffers that are separate objects but happen to be contiguous
++// in memory.
+ UPB_INLINE bool UPB_PRIVATE(_upb_Message_AddUnknown)(struct upb_Message* msg,
+                                                      const char* data,
+                                                      size_t len,
+                                                      upb_Arena* arena,
+-                                                     bool alias) {
++                                                     const char* alias_base) {
+   UPB_ASSERT(!upb_Message_IsFrozen(msg));
+-  if (alias) {
++  if (alias_base) {
+     // Aliasing parse of a message with sequential unknown fields is a simple
+     // pointer bump, so inline it.
+     upb_Message_Internal* in = UPB_PRIVATE(_upb_Message_GetInternal)(msg);
+@@ -160,10 +186,13 @@ UPB_INLINE bool UPB_PRIVATE(_upb_Message_AddUnknown)(struct upb_Message* msg,
+       upb_TaggedAuxPtr ptr = in->aux_data[in->size - 1];
+       if (upb_TaggedAuxPtr_IsUnknown(ptr)) {
+         upb_StringView* existing = upb_TaggedAuxPtr_UnknownData(ptr);
+-        bool was_aliased = upb_TaggedAuxPtr_IsUnknownAliased(ptr);
+         // Fast path if the field we're adding is immediately after the last
+-        // added unknown field.
+-        if (was_aliased && existing->data + existing->size == data) {
++        // added unknown field. However, we could be merging into an existing
++        // message with an allocation that just happens to be positioned
++        // immediately after the previous merged unknown field; this is
++        // considered out-of-bounds and thus UB. Ensure it's in-bounds by
++        // comparing with the original input pointer for our buffer.
++        if (data != alias_base && existing->data + existing->size == data) {
+           existing->size += len;
+           return true;
+         }
+@@ -171,7 +200,7 @@ UPB_INLINE bool UPB_PRIVATE(_upb_Message_AddUnknown)(struct upb_Message* msg,
+     }
+   }
+   return UPB_PRIVATE(_upb_Message_AddUnknownSlowPath)(msg, data, len, arena,
+-                                                      alias);
++                                                      alias_base != NULL);
+ }
+ 
+ // Adds unknown data (serialized protobuf data) to the given message.
+diff --git a/upb/message/internal/tagged_ptr.h b/upb/message/internal/tagged_ptr.h
+index 47af51852..474ac3599 100644
+--- a/upb/message/internal/tagged_ptr.h
++++ b/upb/message/internal/tagged_ptr.h
+@@ -10,6 +10,11 @@
+ 
+ #include <stdint.h>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#endif
++
++#include "upb/message/internal/message.h"
+ #include "upb/message/internal/message.h"
+ 
+ // Must be last.
+@@ -20,29 +25,37 @@ extern "C" {
+ #endif
+ 
+ // Internal-only because empty messages cannot be created by the user.
+-UPB_INLINE uintptr_t
++UPB_INLINE void*
+ UPB_PRIVATE(_upb_TaggedMessagePtr_Pack)(struct upb_Message* ptr, bool empty) {
+   UPB_ASSERT(((uintptr_t)ptr & 1) == 0);
+-  return (uintptr_t)ptr | (empty ? 1 : 0);
++#ifdef __FILC__
++  return zorptr(ptr, empty ? 1 : 0);
++#else
++  return (void *)((uintptr_t)ptr | (empty ? 1 : 0));
++#endif
+ }
+ 
+-UPB_API_INLINE bool upb_TaggedMessagePtr_IsEmpty(uintptr_t ptr) {
+-  return ptr & 1;
++UPB_API_INLINE bool upb_TaggedMessagePtr_IsEmpty(void* ptr) {
++  return ((uintptr_t)ptr) & 1;
+ }
+ 
+ UPB_INLINE struct upb_Message* UPB_PRIVATE(_upb_TaggedMessagePtr_GetMessage)(
+-    uintptr_t ptr) {
++    void* ptr) {
++#ifdef __FILC__
++  return (struct upb_Message*)zandptr(ptr, ~1ULL);
++#else
+   return (struct upb_Message*)(ptr & ~(uintptr_t)1);
++#endif
+ }
+ 
+ UPB_API_INLINE struct upb_Message* upb_TaggedMessagePtr_GetNonEmptyMessage(
+-    uintptr_t ptr) {
++    void* ptr) {
+   UPB_ASSERT(!upb_TaggedMessagePtr_IsEmpty(ptr));
+   return UPB_PRIVATE(_upb_TaggedMessagePtr_GetMessage)(ptr);
+ }
+ 
+ UPB_INLINE struct upb_Message* UPB_PRIVATE(
+-    _upb_TaggedMessagePtr_GetEmptyMessage)(uintptr_t ptr) {
++    _upb_TaggedMessagePtr_GetEmptyMessage)(void* ptr) {
+   UPB_ASSERT(upb_TaggedMessagePtr_IsEmpty(ptr));
+   return UPB_PRIVATE(_upb_TaggedMessagePtr_GetMessage)(ptr);
+ }
+diff --git a/upb/message/internal/types.h b/upb/message/internal/types.h
+index 7039fc978..35d600d78 100644
+--- a/upb/message/internal/types.h
++++ b/upb/message/internal/types.h
+@@ -10,6 +10,10 @@
+ 
+ #include <stdint.h>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#endif
++
+ // Must be last.
+ #include "upb/port/def.inc"
+ 
+@@ -17,7 +21,7 @@
+ 
+ struct upb_Message {
+   union {
+-    uintptr_t UPB_OPAQUE(internal);  // tagged pointer, low bit == frozen
++    void* UPB_OPAQUE(internal);  // tagged pointer, low bit == frozen
+     double d;  // Forces same size for 32-bit/64-bit builds
+   };
+ };
+@@ -28,23 +32,31 @@ extern "C" {
+ 
+ UPB_INLINE void UPB_PRIVATE(_upb_Message_ShallowFreeze)(
+     struct upb_Message* msg) {
++#ifdef __FILC__
++  msg->UPB_OPAQUE(internal) = zorptr(msg->UPB_OPAQUE(internal), 1ULL);
++#else
+   msg->UPB_OPAQUE(internal) |= 1ULL;
++#endif
+ }
+ 
+ UPB_API_INLINE bool upb_Message_IsFrozen(const struct upb_Message* msg) {
+-  return (msg->UPB_OPAQUE(internal) & 1ULL) != 0;
++  return ((uintptr_t)msg->UPB_OPAQUE(internal) & 1ULL) != 0;
+ }
+ 
+ UPB_INLINE struct upb_Message_Internal* UPB_PRIVATE(_upb_Message_GetInternal)(
+     const struct upb_Message* msg) {
++#ifdef __FILC__
++  void* tmp = zandptr(msg->UPB_OPAQUE(internal), ~1ULL);
++#else
+   const uintptr_t tmp = msg->UPB_OPAQUE(internal) & ~1ULL;
++#endif
+   return (struct upb_Message_Internal*)tmp;
+ }
+ 
+ UPB_INLINE void UPB_PRIVATE(_upb_Message_SetInternal)(
+     struct upb_Message* msg, struct upb_Message_Internal* internal) {
+   UPB_ASSERT(!upb_Message_IsFrozen(msg));
+-  msg->UPB_OPAQUE(internal) = (uintptr_t)internal;
++  msg->UPB_OPAQUE(internal) = internal;
+ }
+ 
+ #ifdef __cplusplus
+diff --git a/upb/message/tagged_ptr.h b/upb/message/tagged_ptr.h
+index 8d26b6ec3..3f72dda64 100644
+--- a/upb/message/tagged_ptr.h
++++ b/upb/message/tagged_ptr.h
+@@ -25,7 +25,7 @@
+ // See the documentation for kUpb_DecodeOption_ExperimentalAllowUnlinked for
+ // more information.
+ 
+-typedef uintptr_t upb_TaggedMessagePtr;
++typedef void* upb_TaggedMessagePtr;
+ 
+ #ifdef __cplusplus
+ extern "C" {
+diff --git a/upb/message/test.cc b/upb/message/test.cc
+index f4af42883..0129a1aed 100644
+--- a/upb/message/test.cc
++++ b/upb/message/test.cc
+@@ -19,6 +19,7 @@
+ #include "absl/cleanup/cleanup.h"
+ #include "absl/numeric/bits.h"
+ #include "absl/strings/escaping.h"
++#include "absl/strings/string_view.h"
+ #include "google/protobuf/test_messages_proto3.upb.h"
+ #include "upb/base/status.h"
+ #include "upb/base/status.hpp"
+@@ -28,6 +29,7 @@
+ #include "upb/json/encode.h"
+ #include "upb/mem/arena.h"
+ #include "upb/mem/arena.hpp"
++#include "upb/message/accessors.h"
+ #include "upb/message/array.h"
+ #include "upb/message/compare.h"
+ #include "upb/message/map.h"
+@@ -727,6 +729,62 @@ TEST(MessageTest, MapFieldDeterministicEncoding) {
+   EXPECT_EQ(0, memcmp(serialized1, serialized2, size1));
+ }
+ 
++TEST(MessageTest, AdjacentAliasedUnknown) {
++  const upb_MiniTable* table = UPB_PRIVATE(_upb_MiniTable_Empty)();
++  upb::Arena arena;
++  upb_Message* msg = upb_Message_New(table, arena.ptr());
++  memset(msg, 0, sizeof(*msg));
++  char region[900];
++  memset(region, 0, sizeof(region));
++  region[0] = 0x0A;  // Tag number 1
++  region[1] = 0xA9;
++  region[2] = 0x02;
++  region[300] = 0x12;  // Tag number 2
++  region[301] = 0xA9;
++  region[302] = 0x02;
++  region[600] = 0x1A;  // Tag number 3
++  region[601] = 0xA9;
++  region[602] = 0x02;
++  // All adjacent fields should be part of a single unknown field entry
++  {
++    upb_DecodeStatus status =
++        upb_Decode(region, sizeof(region), msg, table, nullptr,
++                   kUpb_DecodeOption_AliasString, arena.ptr());
++    ASSERT_EQ(status, kUpb_DecodeStatus_Ok);
++    uintptr_t iter = kUpb_Message_UnknownBegin;
++    upb_StringView data;
++    ASSERT_TRUE(upb_Message_NextUnknown(msg, &data, &iter));
++    EXPECT_EQ(region, data.data);
++    EXPECT_EQ(sizeof(region), data.size);
++    EXPECT_FALSE(upb_Message_NextUnknown(msg, &data, &iter));
++  }
++
++  upb_Message_Clear(msg, table);
++
++  // Separate decodes should not produce merged aliases, even with adjacent
++  // entries as we don't know that they're part of the same object
++  {
++    upb_Decode(region, 300, msg, table, nullptr, kUpb_DecodeOption_AliasString,
++               arena.ptr());
++    upb_Decode(region + 300, 300, msg, table, nullptr,
++               kUpb_DecodeOption_AliasString, arena.ptr());
++    upb_Decode(region + 600, 300, msg, table, nullptr,
++               kUpb_DecodeOption_AliasString, arena.ptr());
++    upb_StringView data;
++    uintptr_t iter = kUpb_Message_UnknownBegin;
++    ASSERT_TRUE(upb_Message_NextUnknown(msg, &data, &iter));
++    EXPECT_EQ(region, data.data);
++    EXPECT_EQ(300, data.size);
++    ASSERT_TRUE(upb_Message_NextUnknown(msg, &data, &iter));
++    EXPECT_EQ(region + 300, data.data);
++    EXPECT_EQ(300, data.size);
++    ASSERT_TRUE(upb_Message_NextUnknown(msg, &data, &iter));
++    EXPECT_EQ(region + 600, data.data);
++    EXPECT_EQ(300, data.size);
++    ASSERT_FALSE(upb_Message_NextUnknown(msg, &data, &iter));
++  }
++}
++
+ TEST(MessageTest, Freeze) {
+   const upb_MiniTable* m = &upb_0test__TestFreeze_msg_init;
+   upb::Arena arena;
+diff --git a/upb/message/value.h b/upb/message/value.h
+index 04a6a55c7..3937feb41 100644
+--- a/upb/message/value.h
++++ b/upb/message/value.h
+@@ -41,7 +41,7 @@ typedef union {
+   // msg_val if unlinked sub-messages may possibly be in use.  See the
+   // documentation in kUpb_DecodeOption_ExperimentalAllowUnlinked for more
+   // information.
+-  uintptr_t tagged_msg_val;  // upb_TaggedMessagePtr
++  void* tagged_msg_val;  // upb_TaggedMessagePtr
+ 
+   // For an extension field, we are essentially treating ext->data (a
+   // upb_MessageValue) as if it were a message with one field that lives at
+diff --git a/upb/wire/decode.c b/upb/wire/decode.c
+index b2129ef90..a98d54dbe 100644
+--- a/upb/wire/decode.c
++++ b/upb/wire/decode.c
+@@ -402,7 +402,7 @@ bool _upb_Decoder_CheckEnum(upb_Decoder* d, const char* ptr, upb_Message* msg,
+   end = upb_Decoder_EncodeVarint32(v, end);
+ 
+   if (!UPB_PRIVATE(_upb_Message_AddUnknown)(unknown_msg, buf, end - buf,
+-                                            &d->arena, false)) {
++                                            &d->arena, NULL)) {
+     _upb_Decoder_ErrorJmp(d, kUpb_DecodeStatus_OutOfMemory);
+   }
+   return false;
+@@ -683,7 +683,7 @@ static const char* _upb_Decoder_DecodeToMap(
+     upb_TaggedMessagePtr msg;
+     _upb_Decoder_NewSubMessage(d, entry->UPB_PRIVATE(subs),
+                                &entry->UPB_PRIVATE(fields)[1], &msg);
+-    ent.v.val = upb_value_uintptr(msg);
++    ent.v.val = upb_value_ptr(msg);
+   }
+ 
+   ptr = _upb_Decoder_DecodeSubMessage(d, ptr, &ent.message, subs, field,
+@@ -1296,9 +1296,9 @@ static const char* _upb_Decoder_DecodeUnknownField(upb_Decoder* d,
+     // bounds checks are needed before adding the unknown field.
+     _upb_Decoder_IsDone(d, &ptr);
+     const char* input_ptr = upb_EpsCopyInputStream_GetInputPtr(&d->input, ptr);
+-    if (!UPB_PRIVATE(_upb_Message_AddUnknown)(msg, input_start,
+-                                              input_ptr - input_start,
+-                                              &d->arena, d->input.aliasing)) {
++    if (!UPB_PRIVATE(_upb_Message_AddUnknown)(
++            msg, input_start, input_ptr - input_start, &d->arena,
++            d->input.aliasing ? d->input.buffer_start : NULL)) {
+       _upb_Decoder_ErrorJmp(d, kUpb_DecodeStatus_OutOfMemory);
+     }
+   } else if (wire_type == kUpb_WireType_StartGroup) {
+diff --git a/upb/wire/eps_copy_input_stream.h b/upb/wire/eps_copy_input_stream.h
+index 2307f364a..920be7492 100644
+--- a/upb/wire/eps_copy_input_stream.h
++++ b/upb/wire/eps_copy_input_stream.h
+@@ -8,6 +8,7 @@
+ #ifndef UPB_WIRE_EPS_COPY_INPUT_STREAM_H_
+ #define UPB_WIRE_EPS_COPY_INPUT_STREAM_H_
+ 
++#include <stdint.h>
+ #include <string.h>
+ 
+ #include "upb/mem/arena.h"
+@@ -31,8 +32,9 @@ typedef struct {
+   const char* end;        // Can read up to SlopBytes bytes beyond this.
+   const char* limit_ptr;  // For bounds checks, = end + UPB_MIN(limit, 0)
+   uintptr_t input_delta;  // Diff between the original input pointer and patch
+-  int limit;   // Submessage limit relative to end
+-  bool error;  // To distinguish between EOF and error.
++  const char* buffer_start;  // Pointer to the original input buffer
++  int limit;                 // Submessage limit relative to end
++  bool error;                // To distinguish between EOF and error.
+   bool aliasing;
+   char patch[kUpb_EpsCopyInputStream_SlopBytes * 2];
+ } upb_EpsCopyInputStream;
+@@ -56,6 +58,7 @@ typedef const char* upb_EpsCopyInputStream_IsDoneFallbackFunc(
+ UPB_INLINE void upb_EpsCopyInputStream_Init(upb_EpsCopyInputStream* e,
+                                             const char** ptr, size_t size,
+                                             bool enable_aliasing) {
++  e->buffer_start = *ptr;
+   if (size <= kUpb_EpsCopyInputStream_SlopBytes) {
+     memset(&e->patch, 0, 32);
+     if (size) memcpy(&e->patch, *ptr, size);
+@@ -230,7 +233,13 @@ UPB_INLINE bool upb_EpsCopyInputStream_AliasingAvailable(
+ // be different if we are currently parsing out of the patch buffer.
+ UPB_INLINE const char* upb_EpsCopyInputStream_GetInputPtr(
+     upb_EpsCopyInputStream* e, const char* ptr) {
+-  return (const char*)(((uintptr_t)ptr) + e->input_delta);
++  // This somewhat silly looking add-and-subtract behavior provides provenance
++  // from the original input buffer's pointer. After optimization it produces
++  // the same assembly as just casting `(uintptr_t)ptr+input_delta`
++  // https://godbolt.org/z/zosG88oPn
++  size_t position =
++      (uintptr_t)ptr + e->input_delta - (uintptr_t)e->buffer_start;
++  return e->buffer_start + position;
+ }
+ 
+ // Returns a pointer into an input buffer that corresponds to the parsing

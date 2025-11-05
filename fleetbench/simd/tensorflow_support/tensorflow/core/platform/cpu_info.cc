@@ -17,8 +17,13 @@
 #include "absl/base/call_once.h"
 #include "absl/log/check.h"
 
+
 #if defined(PLATFORM_IS_X86)
 #include <mutex>  // NOLINT
+#ifdef __FILC__
+#include <cpuid.h>
+#include <stdfil.h>
+#endif
 #endif
 #if defined(PLATFORM_IS_ARM64) && !defined(__APPLE__) && !defined(__OpenBSD__)
 #include <sys/auxv.h>
@@ -30,7 +35,7 @@
 
 // SIMD extension querying is only available on x86.
 #ifdef PLATFORM_IS_X86
-#ifdef PLATFORM_WINDOWS
+#if defined(PLATFORM_WINDOWS) || defined(__FILC__)
 // Visual Studio defines a builtin function for CPUID, so use that if possible.
 #define GETCPUID(a, b, c, d, a_inp, c_inp) \
   {                                        \
@@ -62,7 +67,9 @@ void InitCPUIDInfo();
 
 CPUIDInfo *cpuid = nullptr;
 
-#ifdef PLATFORM_WINDOWS
+#ifdef __FILC__
+int GetXCR0EAX() { return zxgetbv(); }
+#elif defined(PLATFORM_WINDOWS)
 // Visual Studio defines a builtin function, so use that if possible.
 int GetXCR0EAX() { return _xgetbv(0); }
 #else
