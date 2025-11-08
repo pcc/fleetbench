@@ -322,10 +322,45 @@ index e3b1b14352..e9c4db93b8 100644
  
  grpc_core::Timestamp ToTimestamp(grpc_core::Timestamp now,
 diff --git a/src/core/lib/iomgr/call_combiner.cc b/src/core/lib/iomgr/call_combiner.cc
-index 8459f41515..46ad94bc5d 100644
+index 8459f41515..6e09909406 100644
 --- a/src/core/lib/iomgr/call_combiner.cc
 +++ b/src/core/lib/iomgr/call_combiner.cc
-@@ -35,8 +35,8 @@ namespace {
+@@ -27,6 +27,34 @@
+ #include "src/core/telemetry/stats_data.h"
+ #include "src/core/util/crash.h"
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#elif !defined(STDFIL_H)
++#define STDFIL_H
++static inline __attribute__((__always_inline__)) void* zmkptr(void* object, unsigned long address)
++{
++    char* ptr = (char*)object;
++    ptr -= (unsigned long)object;
++    ptr += address;
++    return ptr;
++}
++
++static inline __attribute__((__always_inline__)) void* zorptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr | bits);
++}
++
++static inline __attribute__((__always_inline__)) void* zandptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr & bits);
++}
++
++static inline __attribute__((__always_inline__)) void* zxorptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr ^ bits);
++}
++#endif
++
+ namespace grpc_core {
+ 
+ namespace {
+@@ -35,8 +63,8 @@ namespace {
  constexpr intptr_t kErrorBit = 1;
  
  grpc_error_handle DecodeCancelStateError(gpr_atm cancel_state) {
@@ -336,7 +371,7 @@ index 8459f41515..46ad94bc5d 100644
    }
    return absl::OkStatus();
  }
-@@ -53,8 +53,8 @@ CallCombiner::CallCombiner() {
+@@ -53,8 +81,8 @@ CallCombiner::CallCombiner() {
  }
  
  CallCombiner::~CallCombiner() {
@@ -347,7 +382,7 @@ index 8459f41515..46ad94bc5d 100644
    }
  }
  
-@@ -206,8 +206,8 @@ void CallCombiner::SetNotifyOnCancel(grpc_closure* closure) {
+@@ -206,8 +234,8 @@ void CallCombiner::SetNotifyOnCancel(grpc_closure* closure) {
  }
  
  void CallCombiner::Cancel(grpc_error_handle error) {
@@ -509,10 +544,45 @@ index 38055a2079..40923bb0d1 100644
          } else {
            pollset->fds[fd_count++] = pollset->fds[i];
 diff --git a/src/core/lib/iomgr/lockfree_event.cc b/src/core/lib/iomgr/lockfree_event.cc
-index 42023ef461..f6784ca20c 100644
+index 42023ef461..2b0a55548f 100644
 --- a/src/core/lib/iomgr/lockfree_event.cc
 +++ b/src/core/lib/iomgr/lockfree_event.cc
-@@ -75,16 +75,18 @@ void LockfreeEvent::DestroyEvent() {
+@@ -26,6 +26,34 @@
+ #include "src/core/lib/iomgr/exec_ctx.h"
+ #include "src/core/util/crash.h"
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#elif !defined(STDFIL_H)
++#define STDFIL_H
++static inline __attribute__((__always_inline__)) void* zmkptr(void* object, unsigned long address)
++{
++    char* ptr = (char*)object;
++    ptr -= (unsigned long)object;
++    ptr += address;
++    return ptr;
++}
++
++static inline __attribute__((__always_inline__)) void* zorptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr | bits);
++}
++
++static inline __attribute__((__always_inline__)) void* zandptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr & bits);
++}
++
++static inline __attribute__((__always_inline__)) void* zxorptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr ^ bits);
++}
++#endif
++
+ // 'state' holds the to call when the fd is readable or writable respectively.
+ // It can contain one of the following values:
+ //   kClosureReady     : The fd has an I/O event of interest but there is no
+@@ -75,16 +103,18 @@ void LockfreeEvent::DestroyEvent() {
    gpr_atm curr;
    do {
      curr = gpr_atm_no_barrier_load(&state_);
@@ -536,7 +606,7 @@ index 42023ef461..f6784ca20c 100644
  }
  
  void LockfreeEvent::NotifyOn(grpc_closure* closure) {
-@@ -96,7 +98,7 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
+@@ -96,7 +126,7 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
      gpr_atm curr = gpr_atm_acq_load(&state_);
      GRPC_TRACE_VLOG(polling, 2) << "LockfreeEvent::NotifyOn: " << this
                                  << " curr=" << curr << " closure=" << closure;
@@ -545,7 +615,7 @@ index 42023ef461..f6784ca20c 100644
        case kClosureNotReady: {
          // kClosureNotReady -> <closure>.
  
-@@ -105,7 +107,8 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
+@@ -105,7 +135,8 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
  
          // The release itself pairs with the acquire half of a set_ready full
          // barrier.
@@ -555,7 +625,7 @@ index 42023ef461..f6784ca20c 100644
                              reinterpret_cast<gpr_atm>(closure))) {
            return;  // Successful. Return
          }
-@@ -122,7 +125,9 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
+@@ -122,7 +153,9 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
          // kClosureNotReady; set_ready and set_shutdown do not schedule any
          // closure when transitioning out of CLOSURE_NO_READY state (i.e there
          // is no other code that needs to 'happen-after' this)
@@ -566,7 +636,7 @@ index 42023ef461..f6784ca20c 100644
            ExecCtx::Run(DEBUG_LOCATION, closure, absl::OkStatus());
            return;  // Successful. Return
          }
-@@ -134,9 +139,9 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
+@@ -134,9 +167,9 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
          // 'curr' is either a closure or the fd is shutdown(in which case 'curr'
          // contains a pointer to the shutdown-error). If the fd is shutdown,
          // schedule the closure with the shutdown error
@@ -578,7 +648,7 @@ index 42023ef461..f6784ca20c 100644
            ExecCtx::Run(
                DEBUG_LOCATION, closure,
                GRPC_ERROR_CREATE_REFERENCING("FD Shutdown", &shutdown_err, 1));
-@@ -155,15 +160,15 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
+@@ -155,15 +188,15 @@ void LockfreeEvent::NotifyOn(grpc_closure* closure) {
  }
  
  bool LockfreeEvent::SetShutdown(grpc_error_handle shutdown_error) {
@@ -597,7 +667,7 @@ index 42023ef461..f6784ca20c 100644
        case kClosureReady:
        case kClosureNotReady:
          // Need a full barrier here so that the initial load in notify_on
-@@ -177,7 +182,7 @@ bool LockfreeEvent::SetShutdown(grpc_error_handle shutdown_error) {
+@@ -177,7 +210,7 @@ bool LockfreeEvent::SetShutdown(grpc_error_handle shutdown_error) {
          // 'curr' is either a closure or the fd is already shutdown
  
          // If fd is already shutdown, we are done
@@ -606,7 +676,7 @@ index 42023ef461..f6784ca20c 100644
            internal::StatusFreeHeapPtr(status_ptr);
            return false;
          }
-@@ -211,7 +216,7 @@ void LockfreeEvent::SetReady() {
+@@ -211,7 +244,7 @@ void LockfreeEvent::SetReady() {
      GRPC_TRACE_VLOG(polling, 2)
          << "LockfreeEvent::SetReady: " << &state_ << " curr=" << curr;
  
@@ -615,7 +685,7 @@ index 42023ef461..f6784ca20c 100644
        case kClosureReady: {
          // Already ready. We are done here
          return;
-@@ -220,7 +225,9 @@ void LockfreeEvent::SetReady() {
+@@ -220,7 +253,9 @@ void LockfreeEvent::SetReady() {
        case kClosureNotReady: {
          // No barrier required as we're transitioning to a state that does not
          // involve a closure
@@ -626,7 +696,7 @@ index 42023ef461..f6784ca20c 100644
            return;  // early out
          }
          break;  // retry
-@@ -228,14 +235,15 @@ void LockfreeEvent::SetReady() {
+@@ -228,14 +263,15 @@ void LockfreeEvent::SetReady() {
  
        default: {
          // 'curr' is either a closure or the fd is shutdown
@@ -708,10 +778,45 @@ index 19f9e67f22..95087d87a5 100644
  #else
      VLOG(2) << "TIMER CHECK BEGIN: now="
 diff --git a/src/core/lib/surface/completion_queue.cc b/src/core/lib/surface/completion_queue.cc
-index 5e9b82871e..99886f570b 100644
+index 5e9b82871e..b763ea21ce 100644
 --- a/src/core/lib/surface/completion_queue.cc
 +++ b/src/core/lib/surface/completion_queue.cc
-@@ -337,11 +337,11 @@ struct cq_next_data {
+@@ -26,6 +26,34 @@
+ #include <grpc/support/time.h>
+ #include <stdio.h>
+ 
++#ifdef __FILC__
++#include <stdfil.h>
++#elif !defined(STDFIL_H)
++#define STDFIL_H
++static inline __attribute__((__always_inline__)) void* zmkptr(void* object, unsigned long address)
++{
++    char* ptr = (char*)object;
++    ptr -= (unsigned long)object;
++    ptr += address;
++    return ptr;
++}
++
++static inline __attribute__((__always_inline__)) void* zorptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr | bits);
++}
++
++static inline __attribute__((__always_inline__)) void* zandptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr & bits);
++}
++
++static inline __attribute__((__always_inline__)) void* zxorptr(void* ptr, unsigned long bits)
++{
++    return zmkptr(ptr, (unsigned long)ptr ^ bits);
++}
++#endif
++
+ #include <algorithm>
+ #include <atomic>
+ #include <string>
+@@ -337,11 +365,11 @@ struct cq_next_data {
  struct cq_pluck_data {
    cq_pluck_data() {
      completed_tail = &completed_head;
@@ -725,7 +830,7 @@ index 5e9b82871e..99886f570b 100644
  #ifndef NDEBUG
      if (pending_events.load(std::memory_order_acquire) != 0) {
        LOG(ERROR) << "Destroying CQ without draining it fully.";
-@@ -525,7 +525,7 @@ int grpc_completion_queue_thread_local_cache_flush(grpc_completion_queue* cq,
+@@ -525,7 +553,7 @@ int grpc_completion_queue_thread_local_cache_flush(grpc_completion_queue* cq,
    if (storage != nullptr && g_cached_cq == cq) {
      *tag = storage->tag;
      grpc_core::ExecCtx exec_ctx;
@@ -734,7 +839,7 @@ index 5e9b82871e..99886f570b 100644
      storage->done(storage->done_arg, storage);
      ret = 1;
      cq_next_data* cqd = static_cast<cq_next_data*> DATA_FROM_CQ(cq);
-@@ -772,7 +772,7 @@ static void cq_end_op_for_next(
+@@ -772,7 +800,7 @@ static void cq_end_op_for_next(
    storage->tag = tag;
    storage->done = done;
    storage->done_arg = done_arg;
@@ -743,7 +848,7 @@ index 5e9b82871e..99886f570b 100644
  
    cq_check_tag(cq, tag, true);  // Used in debug builds only
  
-@@ -843,16 +843,15 @@ static void cq_end_op_for_pluck(
+@@ -843,16 +871,15 @@ static void cq_end_op_for_pluck(
    storage->tag = tag;
    storage->done = done;
    storage->done_arg = done_arg;
@@ -763,7 +868,7 @@ index 5e9b82871e..99886f570b 100644
    cqd->completed_tail = storage;
  
    if (cqd->pending_events.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-@@ -947,9 +946,9 @@ class ExecCtxNext : public grpc_core::ExecCtx {
+@@ -947,9 +974,9 @@ class ExecCtxNext : public grpc_core::ExecCtx {
          cqd->things_queued_ever.load(std::memory_order_relaxed);
  
      if (current_last_seen_things_queued_ever !=
@@ -776,7 +881,7 @@ index 5e9b82871e..99886f570b 100644
  
        // Pop a cq_completion from the queue. Returns NULL if the queue is empty
        // might return NULL in some cases even if the queue is not empty; but
-@@ -1004,7 +1003,8 @@ static grpc_event cq_next(grpc_completion_queue* cq, gpr_timespec deadline,
+@@ -1004,7 +1031,8 @@ static grpc_event cq_next(grpc_completion_queue* cq, gpr_timespec deadline,
    grpc_core::Timestamp deadline_millis =
        grpc_core::Timestamp::FromTimespecRoundUp(deadline);
    cq_is_finished_arg is_finished_arg = {
@@ -786,7 +891,7 @@ index 5e9b82871e..99886f570b 100644
        cq,
        deadline_millis,
        nullptr,
-@@ -1018,7 +1018,7 @@ static grpc_event cq_next(grpc_completion_queue* cq, gpr_timespec deadline,
+@@ -1018,7 +1046,7 @@ static grpc_event cq_next(grpc_completion_queue* cq, gpr_timespec deadline,
        grpc_cq_completion* c = is_finished_arg.stolen_completion;
        is_finished_arg.stolen_completion = nullptr;
        ret.type = GRPC_OP_COMPLETE;
@@ -795,7 +900,7 @@ index 5e9b82871e..99886f570b 100644
        ret.tag = c->tag;
        c->done(c->done_arg, c);
        break;
-@@ -1028,7 +1028,7 @@ static grpc_event cq_next(grpc_completion_queue* cq, gpr_timespec deadline,
+@@ -1028,7 +1056,7 @@ static grpc_event cq_next(grpc_completion_queue* cq, gpr_timespec deadline,
  
      if (c != nullptr) {
        ret.type = GRPC_OP_COMPLETE;
@@ -804,7 +909,7 @@ index 5e9b82871e..99886f570b 100644
        ret.tag = c->tag;
        c->done(c->done_arg, c);
        break;
-@@ -1191,19 +1191,21 @@ class ExecCtxPluck : public grpc_core::ExecCtx {
+@@ -1191,19 +1219,21 @@ class ExecCtxPluck : public grpc_core::ExecCtx {
      cq_pluck_data* cqd = static_cast<cq_pluck_data*> DATA_FROM_CQ(cq);
  
      CHECK_EQ(a->stolen_completion, nullptr);
@@ -834,7 +939,7 @@ index 5e9b82871e..99886f570b 100644
            if (c == cqd->completed_tail) {
              cqd->completed_tail = prev;
            }
-@@ -1247,7 +1249,7 @@ static grpc_event cq_pluck(grpc_completion_queue* cq, void* tag,
+@@ -1247,7 +1277,7 @@ static grpc_event cq_pluck(grpc_completion_queue* cq, void* tag,
    grpc_core::Timestamp deadline_millis =
        grpc_core::Timestamp::FromTimespecRoundUp(deadline);
    cq_is_finished_arg is_finished_arg = {
@@ -843,7 +948,7 @@ index 5e9b82871e..99886f570b 100644
        cq,
        deadline_millis,
        nullptr,
-@@ -1260,22 +1262,24 @@ static grpc_event cq_pluck(grpc_completion_queue* cq, void* tag,
+@@ -1260,22 +1290,24 @@ static grpc_event cq_pluck(grpc_completion_queue* cq, void* tag,
        c = is_finished_arg.stolen_completion;
        is_finished_arg.stolen_completion = nullptr;
        ret.type = GRPC_OP_COMPLETE;
